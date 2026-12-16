@@ -46,7 +46,7 @@ import mouse_runtime  # noqa: E402
 
 APP_NAME = "Presto"  # 显示名（原名「鼠标场景切换」）；内部标识 APP_ID 不变，配置 / 启动项都靠它
 APP_ID = "MouseSceneSwitcher"
-VERSION = "3.6"
+VERSION = "1.0"
 APP_DIR = Path(__file__).resolve().parent
 # 打包版由启动器设置 MSW_DATA_DIR：便携版 = 程序目录\data，安装版 = %APPDATA%\MouseSceneSwitcher
 DATA_DIR = Path(os.environ.get("MSW_DATA_DIR") or APP_DIR)

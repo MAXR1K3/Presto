@@ -7,7 +7,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 SRC="$(dirname "$HERE")"
 DL="${DL:-/home/user/build/dl}"            # python-3.12.10.nupkg 和 wheels/ 所在目录
 OUT="${OUT:-$SRC/dist}"
-VERSION="3.6"
+VERSION="1.0"
 WORK="$(mktemp -d)"
 STAGE="$WORK/MouseSceneSwitcher"
 SP="$STAGE/runtime/Lib/site-packages"
@@ -79,11 +79,11 @@ mkdir -p "$(dirname "$PORT")"
 cp -r "$STAGE" "$PORT"
 mkdir -p "$PORT/data"
 echo "这个文件夹保存配置。有它就是便携版：配置跟着程序走，不写入系统。" > "$PORT/data/说明.txt"
-rm -f "$OUT/MouseSceneSwitcher-$VERSION-portable.zip"
-(cd "$WORK/portable" && zip -qr -9 "$OUT/MouseSceneSwitcher-$VERSION-portable.zip" MouseSceneSwitcher)
+rm -f "$OUT/Presto-$VERSION-portable.zip"
+(cd "$WORK/portable" && zip -qr -9 "$OUT/Presto-$VERSION-portable.zip" MouseSceneSwitcher)
 
 echo "==> 安装程序"
-(cd "$HERE" && makensis -V2 -DVERSION="$VERSION" -DSTAGE="$STAGE" -DOUTFILE="$OUT/MouseSceneSwitcher-$VERSION-Setup.exe" installer.nsi)
+(cd "$HERE" && makensis -V2 -DVERSION="$VERSION" -DSTAGE="$STAGE" -DOUTFILE="$OUT/Presto-$VERSION-Setup.exe" installer.nsi)
 
 du -sh "$STAGE" | sed 's/^/解压后大小: /'
 ls -la "$OUT"

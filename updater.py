@@ -4,7 +4,7 @@
 只查、不自动下载 / 安装：提示里给「下载新版」按钮，用默认浏览器打开发布页，用户自己下安装包。
 请求只有一个 GET（不带任何本机信息）；查不到（没网、GitHub 慢）就安静跳过，下次再查。
 
-发布约定：标签写 `v3.7`（或 `3.7`），说明正文第一段当作「新版有什么」；附件里有 `*-Setup.exe` / `*.zip` 时直接给下载地址。
+发布约定：标签写 `v1.1`（或 `1.1`），说明正文第一段当作「新版有什么」；附件里有 `*-Setup.exe` / `*.zip` 时直接给下载地址。
 `REPO` 是公开发布仓库（owner/name）；为空时不检查。
 """
 from __future__ import annotations
@@ -28,7 +28,7 @@ def page_url() -> str:
 
 
 def parse_version(s: str) -> tuple[int, ...]:
-    """'v3.7' / '3.7.1' / 'Presto 3.7' → (3, 7) / (3, 7, 1)；认不出 → ()。"""
+    """'v1.1' / '1.1.2' / 'Presto 1.1' → (1, 1) / (1, 1, 2)；认不出 → ()。"""
     m = re.search(r"(\d+(?:\.\d+)*)", s or "")
     return tuple(int(x) for x in m.group(1).split(".")) if m else ()
 

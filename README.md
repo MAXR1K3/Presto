@@ -41,19 +41,14 @@
 
 没有你的设备？打开「设备 › 其他外设」，点「参与适配」，按提示录一份报告，再到本仓库的 Issues 提交。报告不含序列号、用户名和电脑名。
 
-## 运行
+## 下载和安装
 
-安装包还没发布，目前从源码运行。需要 Windows 10 / 11 和 [Python 3.12](https://www.python.org/downloads/)。
+到[发布页](https://github.com/MAXR1K3/Presto/releases/latest)下载，两种任选一种。需要 64 位 Windows 10 / 11，不用另装 Python。
 
-1. 点本页的「Code › Download ZIP」，解压。
-2. 双击 `安装依赖.bat`。
-3. 双击 `mouse_switcher.pyw`。
+- **安装版** `Presto-1.0-Setup.exe`：双击安装，不需要管理员权限。升级时直接装新版，设置会保留。
+- **便携版** `Presto-1.0-portable.zip`：解压后双击 `MouseSceneSwitcher.exe`，配置跟着文件夹走。
 
-没有这些外设也能看界面：
-
-```bat
-python mouse_switcher.pyw --demo
-```
+安装包没有购买数字签名。Windows 弹出「已保护你的电脑」时，确认是从本页下载的，再点「更多信息 › 仍要运行」。
 
 使用时注意：
 
@@ -61,7 +56,7 @@ python mouse_switcher.pyw --demo
 - 官方驱动开着时可能占住设备，Presto 会连不上。
 - 独占全屏的游戏里看不到切换提示，改成「无边框窗口」就能看到。
 
-从源码运行时，配置和日志就存在程序文件夹里。更新代码时别把自己的 `config.toml` 覆盖掉。
+配置和日志的位置：安装版在 `%APPDATA%\MouseSceneSwitcher`，便携版在程序旁边的 `data` 文件夹。
 
 ## 联网
 
@@ -71,7 +66,19 @@ Presto 没有账号，也不上传使用数据。它只在这些时候联网：
 - 到厂商官网下载你的设备的产品图和品牌标志，只存在本机。
 - 你自己点「发送」提交适配报告时。源码里没填接收地址，所以默认没有这个按钮。
 
+## 从源码运行
+
+需要 [Python 3.12](https://www.python.org/downloads/)。下载源码后双击 `安装依赖.bat`，再双击 `mouse_switcher.pyw`。没有这些外设也能看界面：
+
+```bat
+python mouse_switcher.pyw --demo
+```
+
+从源码运行时，配置和日志就存在程序文件夹里，更新代码时别把自己的 `config.toml` 覆盖掉。
+
 ## 开发
+
+跑测试：
 
 ```bat
 python -m unittest discover -s tests
