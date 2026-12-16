@@ -1,0 +1,45 @@
+# 场景自动切换配置（由程序生成，可手动编辑）
+
+poll_interval = 0.5
+stable_ticks = 2
+
+[polling]
+backend = 'pulsar_x2cl'
+command = ''
+supported_rates = [125, 250, 500, 1000, 2000, 4000, 8000]
+
+[default]
+polling_rate = 1000
+
+[ui]
+toast = true
+toast_seconds = 2.5
+toast_position = '右下角'
+start_monitoring = true
+config_version = 3
+
+[[scene]]
+name = 'FPS 竞技'
+processes = ['cs2.exe', 'valorant-win64-shipping.exe', 'r5apex.exe', 'overwatch.exe', 'cod.exe', 'pubg.exe', 'tslgame.exe', 'deltaforceclient-win64-shipping.exe']
+polling_rate = 4000
+
+[[scene]]
+name = 'MOBA / RTS'
+processes = ['league of legends.exe', 'dota2.exe', 'sc2_x64.exe']
+polling_rate = 1000
+
+[[scene]]
+name = '设计 / 3D'
+processes = ['photoshop.exe', 'illustrator.exe', 'blender.exe', 'figma.exe', 'acad.exe', 'c4d.exe']
+polling_rate = 1000
+
+[[scene]]
+name = '写代码 / 办公'
+processes = ['code.exe', 'devenv.exe', 'idea64.exe', 'pycharm64.exe', 'winword.exe', 'excel.exe', 'wps.exe', 'notepad++.exe']
+polling_rate = 500
+
+[[scene]]
+name = '看视频'
+processes = ['potplayermini64.exe', 'vlc.exe', 'mpv.exe']
+title_regex = '(?i)bilibili|youtube|哔哩哔哩'
+polling_rate = 250

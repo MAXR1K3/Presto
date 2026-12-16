@@ -1,0 +1,18 @@
+# 构建产物
+dist/
+packaging/app.ico
+__pycache__/
+*.pyc
+*.tmp
+
+# 从源码运行时，程序把本机数据存在这个文件夹里
+data/
+logs/
+backups/
+adapt/
+flydigi_art/
+error.log
+crash.log
+*_runtime.json
+pending_restore.json
+/*_image.*

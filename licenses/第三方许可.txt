@@ -1,0 +1,38 @@
+Presto 使用的第三方组件
+========================
+
+Presto 本身按 PolyForm Noncommercial 1.0.0 授权（源码公开、禁止商业使用），全文见 LICENSE。
+下面这些组件和图标归各自作者，按它们自己的许可证授权，不受 Presto 许可证的限制。
+
+随程序分发的组件
+  PySide6-Frameless-Window 0.8.2  LGPLv3      github.com/zhiyiYo/PyQt-Frameless-Window
+  PySide6 / Shiboken6 / Qt 6.8.1  LGPLv3      code.qt.io
+  Fluent UI System Icons          MIT，微软      github.com/microsoft/fluentui-system-icons（界面图标，路径数据在 app\ui_icons.py）
+  pywin32 308                     PSF / BSD 式许可
+  Python 3.12                     PSF 许可，全文见 runtime\LICENSE.txt
+
+  LGPLv3 的组件都是独立文件，放在 runtime\Lib\site-packages，可以换成你自己编译的版本。
+  LGPL-3.0.txt 引用了 GPL v3 的条款，所以同时附上 GPL-3.0.txt；它不是 Presto 的许可证。
+
+协议资料来源
+  Pulsar      RazerAutoPollingRate（ISC，作者 Philip B, Neil C）    github.com/marcmy/RazerAutoPollingRate
+              pulsar-mouse-linux（MIT）                            github.com/packerlschupfer/pulsar-mouse-linux
+  罗技        Solaar（GPL）、libratbag（MIT）
+  雷蛇        OpenRazer（GPL）
+  华硕 ROG    libratbag（MIT）、G-Helper（GPL）
+  赛睿        HeadsetBatteryTray、arctis-omni-linux、HeadsetControl
+  Sonar       SteelSeries-NET-API、sonar-rev、steelseries-sonar-js
+  Shure       shurectl（GPL-3.0）、mv7-linux-support（GPL-3.0）、mv7plus-dashboard（MIT）
+
+各许可证全文在同一文件夹里。RazerAutoPollingRate 的 ISC 许可：
+
+  Permission to use, copy, modify, and/or distribute this software for any purpose with or without fee
+  is hereby granted, provided that the above copyright notice and this permission notice appear in all copies.
+
+  THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE
+  INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+  ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE,
+  DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN
+  CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+产品图、品牌标志和商标归各自厂商所有，不在 Presto 的授权范围内。

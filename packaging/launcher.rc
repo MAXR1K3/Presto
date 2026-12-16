@@ -1,0 +1,23 @@
+#include <winver.h>
+1 ICON "app.ico"
+1 24 "launcher.manifest"
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION 3,6,0,0
+PRODUCTVERSION 3,6,0,0
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "080404b0"
+    BEGIN
+      VALUE "FileDescription", "Presto"
+      VALUE "ProductName", "Presto"
+      VALUE "FileVersion", "3.6.0"
+      VALUE "ProductVersion", "3.6.0"
+      VALUE "OriginalFilename", "MouseSceneSwitcher.exe"
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x0804, 1200
+  END
+END

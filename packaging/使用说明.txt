@@ -1,0 +1,42 @@
+Presto 3.6（原名「鼠标场景切换」）
+================================
+
+根据当前前台程序，自动切换外设设置；显示鼠标、耳机、手柄电量。
+没设置的项不动，离开场景后恢复。
+
+支持的设备
+  鼠标    Pulsar X2 CrazyLight、华硕 ROG 龙鳞 ACE mini（Omni 接收器）、雷蛇 Basilisk Mobile：轮询率、DPI
+  键盘    八宝 60 HE、Rakka 60 Atlas：板载配置
+  手柄    飞智（八爪鱼 4 验证过）：板载配置；需要安装飞智空间站
+  耳机    赛睿 Arctis Nova Pro Wireless：降噪模式
+  麦克风  Shure MV7+：增益、降噪、压缩等
+  软件    SteelSeries GG Sonar 音频配置；输入法（微软拼音、微信输入法、美式键盘）
+  其他设备可以在「设备 › 其他外设」里点「参与适配」。
+
+运行
+  双击 MouseSceneSwitcher.exe。自带运行环境，不需要安装 Python。
+  关闭窗口后会缩到右下角托盘继续运行，右键托盘图标可以退出。
+
+注意
+  - Pulsar 的轮询率只能通过 8K 无线接收器修改；插线时不改（有线最高 1000Hz）。
+  - 运行本程序时请关闭 Pulsar 官方驱动，否则可能无法打开设备。
+  - 游戏如果以管理员身份运行，本程序也要以管理员身份运行，否则识别不到游戏。
+  - 切换提示在「独占全屏」游戏里看不到，请把游戏改成「无边框窗口」。
+
+配置保存位置
+  便携版：程序目录下的 data 文件夹
+  安装版：%APPDATA%\MouseSceneSwitcher
+  出错时会在同一位置生成 error.log，切换记录在 logs 文件夹。
+  反馈问题时，用设置页的「导出诊断信息」。
+
+Pulsar 通信协议来自开源项目 RazerAutoPollingRate (ISC) 和 pulsar-mouse-linux (MIT)。
+赛睿耳机协议参考 HeadsetBatteryTray、arctis-omni-linux、HeadsetControl。
+Sonar 接口参考 SteelSeries-NET-API、sonar-rev、steelseries-sonar-js（非官方接口，GG 更新后可能失效）。
+界面使用 PySide6 (LGPL)、PySide6-Frameless-Window (LGPL) 和微软 Fluent 图标 (MIT)。
+
+许可证
+  Presto 公开源码，按 PolyForm Noncommercial 1.0.0 授权，不提供任何担保。
+  可以：个人和非商业用途免费使用、修改、分享（分享时要带上 LICENSE）。
+  不可以：用于商业用途，包括拿去卖、改了再卖。
+  以上是简单说明，以 LICENSE 全文为准。第三方组件见 licenses 文件夹。
+  源码包和安装包在同一个发布页：https://github.com/MAXR1K3/Presto/releases
