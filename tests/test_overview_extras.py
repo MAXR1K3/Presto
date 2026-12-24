@@ -132,7 +132,14 @@ class OverviewUiTest(unittest.TestCase):
         cell = dict((c[0], c) for c in home.now_items())["耳机降噪"]
         self.assertTrue(cell[1].endswith("· 手动"))
         self.assertTrue(cell[2])
-        ctl.switched.emit(ctl.current_scene or self.ui.core.parse_config(self.w.raw).default, "", [])
+        same = ctl.applier.scene
+        ctl.applier.apply(same)
+        ctl.switched.emit(same, "", [])
+        self.assertEqual(ctl.manual, {"noise_mode": "transparent"}, "同一场景重新应用（插拔设备 / 保存配置）：手动值还在，标记也在")
+        cfg = self.ui.core.parse_config(self.w.raw)
+        other = next(x for x in [cfg.default, *cfg.scenes] if x.name != same.name)
+        ctl.applier.apply(other)
+        ctl.switched.emit(other, "", [])
         self.assertEqual(ctl.manual, {}, "切场景后按场景设置，不再标手动")
         self.assertFalse(dict((c[0], c) for c in home.now_items())["耳机降噪"][1].endswith("手动"))
         ctl.mark_manual("noise_mode", "anc")

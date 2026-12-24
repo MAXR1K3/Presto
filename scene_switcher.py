@@ -1109,6 +1109,36 @@ class Applier:
         if r.returncode != 0:
             raise OSError(f"轮询率命令失败 ({r.returncode}): {(r.stderr or r.stdout).strip()}")
 
+    # ---- 手动改的项（托盘 / 快捷键 / 侧栏 / 设备页里切降噪、键盘和手柄配置） ----
+    scene: Scene | None = None  # 上次应用的场景
+    held: dict = {}             # 手动改的项：key → (手动值, 当时场景里设的值；场景没设 = None)。只管到切场景为止
+
+    def note_manual(self, key: str, value) -> None:
+        """手动改了一项：当前场景重新应用（补应用 / 插拔设备 / 保存配置 / 固定场景）时不写回去，切到别的场景才按场景设置。
+        当前场景没设这一项时，手动值就是用户平时要的状态：记成原始状态，离开别的场景 / 退出后恢复成它。"""
+        self.current[key] = value
+        self.unapplied = {k: v for k, v in self.unapplied.items() if k != key}
+        if self.scene is None:
+            return
+        was = self.scene.settings.get(key)
+        self.held = {**self.held, key: (value, was)}
+        if was is None:
+            self.baseline[key] = value
+
+    def _keep_manual(self, scene: Scene, target: dict) -> None:
+        """同一场景重新应用：手动改的项保持手动值，除非用户刚在场景里改了这一项。换了场景：不再保持。"""
+        if self.scene is None or scene.name != self.scene.name:
+            self.held = {}
+        for key, (value, was) in list(self.held.items()):
+            now = scene.settings.get(key)
+            if now is not None and now != was:
+                self.held = {k: v for k, v in self.held.items() if k != key}
+                continue
+            if now is None:  # 场景里没设（或刚删掉）：手动值就是平时的状态
+                self.baseline[key] = value
+            target[key] = value
+        self.scene = scene
+
     # ---- 应用整个场景，只改有变化的项 ----
     def scene_target(self, scene: Scene, exe: str = "", title: str = "") -> dict:
         """场景设置 + 启动前的原始设置 + 按程序的 Sonar 游戏配置。"""
@@ -1158,18 +1188,21 @@ class Applier:
     unapplied: dict = {}  # 上次应用时失败 / 跳过（设备没开、软件没运行）的项：key → 目标值；监控线程稍后补
 
     def apply(self, scene: Scene, exe: str = "", title: str = "", retry: bool = False) -> list[dict]:
-        """返回 [{key, old, new, ok, error}]。retry：补应用（只是日志写法不同；没变的项本来就不会再写）。"""
+        """返回 [{key, old, new, ok, error}]。retry：补应用，只写上次没设上的项。
+        不能重新比对整个场景：手动改过的降噪会被当成「有变化」写回去（12-23 用户反馈降噪总被关掉）。"""
         target = self.scene_target(scene, exe, title)
+        self._keep_manual(scene, target)
+        only = set(self.unapplied) | ({"polling_rate"} if self.polling_pending is not None else set())
         if "polling_rate" in target:
             rate = int(target["polling_rate"])
             if self.polling_cap and rate > self.polling_cap:
                 rate = self.polling_cap  # 鼠标低电量：临时封顶（界面设置，默认关；充电 / 电量回来后取消）
             target["polling_rate"] = self._nearest_rate(rate)
-        if not self.dry_run and "sonar_configs" in target and (scene.settings.get("sonar_configs") or self._game_cfg):
+        if not self.dry_run and "sonar_configs" in target and (not retry or "sonar_configs" in only) and (scene.settings.get("sonar_configs") or self._game_cfg):
             self._sync_sonar(set(target["sonar_configs"]))
         if "dpi" not in target and (isinstance(self.current.get("dpi"), int) or self.dpi_original):
             target["dpi"] = DPI_ORIGINAL  # 这个场景不管 DPI：改过的鼠标恢复原来的值
-        changes = {k: v for k, v in target.items() if self.current.get(k) != v}
+        changes = {k: v for k, v in target.items() if self.current.get(k) != v and (not retry or k in only)}
         if any(k in changes for k in MIC_ORDER):  # 先切到手动，再写增益 / 压缩器 / 限幅器
             changes = {**{k: changes[k] for k in MIC_ORDER if k in changes},
                        **{k: v for k, v in changes.items() if k not in MIC_ORDER}}

@@ -9,6 +9,9 @@ SetCompressor /SOLID lzma
 !ifndef VERSION
   !define VERSION "2.0"
 !endif
+!ifndef FILEVER
+  !define FILEVER "2.0.0.0"
+!endif
 !ifndef STAGE
   !define STAGE "stage"
 !endif
@@ -23,7 +26,7 @@ InstallDir "$LOCALAPPDATA\Programs\${APPID}"
 InstallDirRegKey HKCU "Software\${APPID}" "InstallDir"
 RequestExecutionLevel user
 BrandingText "${APPNAME} ${VERSION}"
-VIProductVersion "${VERSION}.0.0"
+VIProductVersion "${FILEVER}"
 VIAddVersionKey /LANG=2052 "ProductName" "${APPNAME}"
 VIAddVersionKey /LANG=2052 "FileDescription" "${APPNAME} 安装程序"
 VIAddVersionKey /LANG=2052 "FileVersion" "${VERSION}"

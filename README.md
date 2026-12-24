@@ -45,8 +45,8 @@
 
 到[发布页](https://github.com/MAXR1K3/Presto/releases/latest)下载，两种任选一种。需要 64 位 Windows 10 / 11，不用另装 Python。
 
-- **安装版** `Presto-1.0-Setup.exe`：双击安装，不需要管理员权限。升级时直接装新版，设置会保留。
-- **便携版** `Presto-1.0-portable.zip`：解压后双击 `MouseSceneSwitcher.exe`，配置跟着文件夹走。
+- **安装版** `Presto-1.0.1-Setup.exe`：双击安装，不需要管理员权限。升级时直接装新版，设置会保留。
+- **便携版** `Presto-1.0.1-portable.zip`：解压后双击 `MouseSceneSwitcher.exe`，配置跟着文件夹走。
 
 安装包没有购买数字签名。Windows 弹出「已保护你的电脑」时，确认是从本页下载的，再点「更多信息 › 仍要运行」。
 

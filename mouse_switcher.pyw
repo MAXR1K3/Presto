@@ -46,7 +46,7 @@ import mouse_runtime  # noqa: E402
 
 APP_NAME = "Presto"  # 显示名（原名「鼠标场景切换」）；内部标识 APP_ID 不变，配置 / 启动项都靠它
 APP_ID = "MouseSceneSwitcher"
-VERSION = "1.0"
+VERSION = "1.0.1"
 APP_DIR = Path(__file__).resolve().parent
 # 打包版由启动器设置 MSW_DATA_DIR：便携版 = 程序目录\data，安装版 = %APPDATA%\MouseSceneSwitcher
 DATA_DIR = Path(os.environ.get("MSW_DATA_DIR") or APP_DIR)
@@ -502,16 +502,18 @@ class Controller(QObject):
         return self.monitor is not None
 
     def mark_manual(self, key: str, value) -> None:
-        """手动改了一项（不是场景切的）：记进 Applier.current（下次切场景按实际比较），概览标「手动」。"""
+        """手动改了一项（不是场景切的）：告诉 Applier（切场景前不写回去），概览标「手动」。"""
         if self.applier is not None:
-            self.applier.current[key] = value
+            self.applier.note_manual(key, value)
         if self.running:
             self.manual[key] = value
             self.manual_changed.emit()
 
     def clear_manual(self) -> None:
-        if self.manual:
-            self.manual.clear()
+        held = self.applier.held if self.applier is not None else {}  # 同一场景重新应用：手动值还在，标记也留着
+        keep = {k: v for k, v in self.manual.items() if k in held}
+        if keep != self.manual:
+            self.manual = keep
             self.manual_changed.emit()
 
     def _remember(self, scene, exe, results) -> None:
