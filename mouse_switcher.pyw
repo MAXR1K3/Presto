@@ -35,7 +35,7 @@ import scene_switcher as core  # noqa: E402
 import tokens as tk  # noqa: E402
 import ui_kit  # noqa: E402
 from ui_kit import (BodyLabel, CaptionLabel, ComboBox, CompactSpinBox, DisplayLabel, DoubleSpinBox, SpinBox,  # noqa: E402
-                    FlowLayout, FluentIcon as FIF, FluentWindow, IconWidget, InfoBar, InfoBarIcon, InfoBarPosition,
+                    FlowLayout, FluentIcon as FIF, FluentIconBase, FluentWindow, IconWidget, InfoBar, InfoBarIcon, InfoBarPosition,
                     LineEdit, ListItemDelegate, ListWidget, MessageBox, MessageBoxBase,
                     NavigationItemPosition, NavigationPushButton, NavigationWidget, PlainTextEdit, PrimaryPushButton,
                     PushButton, ScrollArea, SearchLineEdit, SegmentedWidget, SettingCard, SettingCardGroup,
@@ -46,7 +46,7 @@ import mouse_runtime  # noqa: E402
 
 APP_NAME = "Presto"  # 显示名（原名「鼠标场景切换」）；内部标识 APP_ID 不变，配置 / 启动项都靠它
 APP_ID = "MouseSceneSwitcher"
-VERSION = "1.0.1"
+VERSION = "1.1"
 APP_DIR = Path(__file__).resolve().parent
 # 打包版由启动器设置 MSW_DATA_DIR：便携版 = 程序目录\data，安装版 = %APPDATA%\MouseSceneSwitcher
 DATA_DIR = Path(os.environ.get("MSW_DATA_DIR") or APP_DIR)
@@ -300,7 +300,6 @@ def sync_system_motion() -> None:
         for widget in QApplication.allWidgets():
             if isinstance(widget, (Toast, RateLadder)):
                 widget.finish_motion()
-
 
 
 class SystemAppearanceWatcher(QAbstractNativeEventFilter):
@@ -965,25 +964,23 @@ class TrayMenu(QMenu):
             win11_round(int(self.winId()), "#3d3d3d" if dark else "#e5e5e5", small=True)
 
 
-class MouseGlyph:
-    """托盘菜单里鼠标那一行的图标（Fluent 图标集里没有鼠标）：和 Fluent 图标一样的细线风格，按主题出黑 / 白两色。"""
+class _MouseGlyph(FluentIconBase):
+    """鼠标图标（Fluent 图标集里没有）：线条粗细和其他图标一样；按主题出黑 / 白，不可点时跟着变灰。"""
 
-    @staticmethod
-    def icon(theme=None) -> QIcon:
-        dark = isDarkTheme() if theme is None else theme == Theme.DARK
-        ic = QIcon()
-        for s in (16, 20, 24, 32, 48):
-            pm = QPixmap(s, s)
-            pm.fill(Qt.transparent)
-            p = QPainter(pm)
-            p.setRenderHint(QPainter.Antialiasing)
-            k = s / 16
-            p.setPen(QPen(QColor("#ffffff" if dark else "#000000"), max(1.0, k)))
-            p.drawRoundedRect(QRectF(4.5 * k, 1.5 * k, 7 * k, 13 * k), 3.5 * k, 3.5 * k)
-            p.drawLine(QPointF(8 * k, 1.5 * k), QPointF(8 * k, 5.5 * k))
-            p.end()
-            ic.addPixmap(pm)
-        return ic
+    def draw(self, painter: QPainter, rect: QRectF, color: QColor) -> None:
+        k, c = min(rect.width(), rect.height()) / 16, rect.center()
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.translate(c.x(), c.y())
+        painter.scale(k, k)
+        painter.setPen(QPen(color, max(1.0, 1 / k)))
+        painter.setBrush(Qt.NoBrush)
+        painter.drawRoundedRect(QRectF(-4, -6.5, 8, 13), 4, 4)
+        painter.drawLine(QPointF(0, -4), QPointF(0, -1.5))
+        painter.restore()
+
+
+MouseGlyph = _MouseGlyph()
 
 
 class NativeDropDownButton(TransparentDropDownPushButton):
@@ -1385,6 +1382,40 @@ def paint_glass(p: QPainter, rect: QRectF, radius: float, material: str, opacity
     p.drawLine(QPointF(r.left() + inset, r.top() + 1), QPointF(r.right() - inset, r.top() + 1))
 
 
+class _FitText:
+    """放不下时末尾省略，完整内容放悬停提示；最小宽度只要几个字，不把整行撑宽。地方够时和普通标签一样。"""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self._full = ""
+
+    def text(self) -> str:
+        return self._full
+
+    def setText(self, text) -> None:
+        self._full = str(text or "")
+        self._elide()
+        self.updateGeometry()
+
+    def _elide(self) -> None:
+        fm = self.fontMetrics()
+        shown = fm.elidedText(self._full, Qt.ElideRight, self.width()) if self._full else ""
+        if shown != super().text():
+            super().setText(shown)
+        self.setToolTip(self._full if shown != self._full else "")
+
+    def sizeHint(self) -> QSize:
+        return QSize(self.fontMetrics().horizontalAdvance(self._full) + 2, super().sizeHint().height())
+
+    def minimumSizeHint(self) -> QSize:
+        hint = self.sizeHint()
+        return QSize(min(hint.width(), self.fontMetrics().horizontalAdvance("…") * 6), hint.height())
+
+    def resizeEvent(self, e) -> None:
+        super().resizeEvent(e)
+        self._elide()
+
+
 class _Halo:
     """清透玻璃上的字：先沿字形描一圈平滑的柔光（深色主题暗、浅色主题亮），再画字。
     后面是大号白字、亮色天空时，字的轮廓也分得出来。halo = None 时照常画。
@@ -1413,7 +1444,7 @@ class _Halo:
         f = self.font()
         p.setFont(f)
         r = QRectF(self.contentsRect())
-        text = self.text()
+        text = QLabel.text(self)  # 显示出来的字（放不下时已经省略过）
         fm = QFontMetricsF(f)
         fg = self.palette().color(self.foregroundRole())
         if text and "\n" not in text and fm.horizontalAdvance(text) <= r.width() + 0.5:
@@ -1443,6 +1474,7 @@ class _Halo:
 
 
 HaloStrong = type("HaloStrong", (_Halo, StrongBodyLabel), {})
+HaloFit = type("HaloFit", (_FitText, _Halo, StrongBodyLabel), {})  # 场景名 / 设备名：太长时末尾省略，不压到旁边的时间
 HaloCaption = type("HaloCaption", (_Halo, CaptionLabel), {})
 HaloTitle = type("HaloTitle", (_Halo, TitleLabel), {})
 
@@ -1827,7 +1859,7 @@ class Toast(QWidget):
         self._lay = lay
         self.app = Wordmark(self.card)  # 顶行「Presto」字标（大尺寸才显示）
         self.when = HaloCaption("", self.card)
-        self.title = HaloStrong("", self.card)
+        self.title = HaloFit(self.card)
         self.rate = SpeedTitle("", self.card) if self.size_name == "大" else SpeedStrong("", self.card)
         # 字体（2026-11-30 用户先说厚重、改细后又说难看）：只用字体真实有的字形。
         # 数字用 Bahnschrift 半粗体（toast_number_font），中文自动退回界面字体；
@@ -2041,7 +2073,6 @@ class Toast(QWidget):
             self._hiding = False
 
 
-
 class DeviceToast(Toast):
     """设备连上时的提示（参照 AirPods 连上 iPhone 时那张卡片）：产品图居中，下面名称、状态，
     再下面一排电量圆环（耳机：耳机 + 备用电池；鼠标：一个）。键盘没有电池，显示连接方式和当前板载配置。
@@ -2061,9 +2092,9 @@ class DeviceToast(Toast):
         self._native_done = False
         self.app = Wordmark(self)
         self.when = HaloCaption("", self)
-        self.name = HaloStrong("", self)
-        self.value = HaloStrong("", self)   # 迷你：电量数字；标准：电量一行
-        self.state = BadgeRow(self)
+        self.name = HaloFit(self)
+        self.value = HaloFit(self)   # 迷你：电量数字；标准：电量一行
+        self.state = BadgeRow(self, squeeze=True)
         self.rings_box = QWidget(self)
         self.rings = QHBoxLayout(self.rings_box)
         if self.size_name == "迷你":
@@ -2175,7 +2206,7 @@ class DeviceToast(Toast):
             while self.rings.count():
                 w = self.rings.takeAt(0).widget()
                 if w:
-                    w.deleteLater()
+                    discard(w)
             for label, pct, charging in rings:
                 self.rings.addWidget(self._ring(label, pct, charging))
             self.rings_box.setVisible(bool(rings))
@@ -2184,6 +2215,7 @@ class DeviceToast(Toast):
             parts = [f"{label} {pct}%" + ("（充电中）" if charging else "") for label, pct, charging in rings if pct is not None]
             extra = [s[0] for s in states if s and s[0] != "已连接"]
             if self.size_name == "迷你":
+                self.name.setMinimumWidth(min(240, self.name.sizeHint().width()))  # 挤的时候先省略后面的状态，设备名写全
                 # 有电量写电量；没有（键盘 / 麦克风）写最具体的那个状态（「配置 1 日常打字」而不是「有线」）
                 self.value.setText(f"{rings[0][1]}%" if rings and rings[0][1] is not None else (extra[-1] if extra else "已连接"))
             else:
@@ -2232,9 +2264,17 @@ class QLabelIcon(QWidget):
 #  通用小组件
 # ============================================================
 class Page(ScrollArea):
+    """一页 = 一块面板（和场景页同一套）：44 号大标题和第二行小字固定在上面，下面的内容自己滚。
+    内容里不再放卡片：各块之间只用细线隔开。第二行右边放这一页的按钮（title_row）。"""
+    SIDE, HEAD = 20, 122   # 面板离窗口边；标题区高度（和场景页的「全部设置」一样）
+    GUTTER = 10            # 视口左边多留一点：悬停底、选中框可以往外探出，文字仍和标题对齐
+
     def __init__(self, name: str, title: str, subtitle: str, parent=None) -> None:
         super().__init__(parent)
         self.setObjectName(name)
+        self.top = 0       # 面板上边（设备页上面还有一排设备）
+        self.back = PanelBack(self)
+        self.back.set_name(title)
         self.view = QWidget(self)
         self.view.setObjectName("view")
         self.setWidget(self.view)
@@ -2243,23 +2283,50 @@ class Page(ScrollArea):
         self.setStyleSheet("QScrollArea{background:transparent;border:none}"
                            "#view{background:transparent}")
         self.vbox = QVBoxLayout(self.view)
-        self.vbox.setContentsMargins(tk.PAGE_H, tk.PAGE_TOP, tk.PAGE_H, tk.PAGE_TOP + 8)
+        self.vbox.setContentsMargins(self.GUTTER, 0, 16, tk.S3)
         self.vbox.setSpacing(tk.S2)
-        self.title_row = QHBoxLayout()
-        self.title_row.setSpacing(tk.S2)
-        self.title_label = TitleLabel(title, self.view)
-        self.title_row.addWidget(self.title_label)
+        self.head = QWidget(self)
+        self.title_row = QHBoxLayout(self.head)
+        self.title_row.setContentsMargins(0, 0, 0, 0)
+        self.title_row.setSpacing(tk.S3)
+        self.sub = FitCaption(self.head)
+        self.sub.setFont(tk.font(tk.F_BODY, base=self.sub.font()))
+        self.sub.setTextColor(tk.color("text2", dark=False), tk.color("text2", dark=True))
+        self.sub.setText(subtitle)
+        self.title_row.addWidget(self.sub)
         self.title_row.addStretch(1)
-        self.vbox.addLayout(self.title_row)
-        if subtitle:
-            self.vbox.addWidget(caption(subtitle, self.view))
-        self.vbox.addSpacing(tk.S3)
+        self.back.lower()
+        self.set_top(0)
+
+    def set_top(self, top: int) -> None:
+        """面板从多高开始（设备页：让出上面那排设备）。"""
+        self.top = top
+        self.view_inset = (self.SIDE + ScenePanel.PAD - self.GUTTER, top + self.HEAD, self.SIDE + 10, tk.S3)
+        self.setViewportMargins(*self.view_inset)
+        self._place_head()
+
+    rail: QWidget | None = None
+
+    def set_rail(self, rail: QWidget) -> None:
+        self.rail = rail
+        self.set_top(DeviceStrip.TILE_H + DeviceStrip.GAP)
+        rail.raise_()
+
+    def set_title(self, text: str, turn: int = 0) -> None:
+        self.back.set_name(text, turn)
+
+    def _place_head(self) -> None:
+        r = self.rect().adjusted(self.SIDE, self.top, -self.SIDE, 0)
+        self.back.setGeometry(r)
+        if self.rail is not None:  # 比面板上边多探下去一截：选中的那块要盖住接缝和面板的圆角
+            self.rail.setGeometry(self.SIDE, 0, r.width(), self.top + tk.R_WALL)
+        pad = ScenePanel.PAD
+        self.head.setGeometry(r.x() + pad, r.y() + 78, max(0, r.width() - 2 * pad), 36)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        if hasattr(self, "vbox"):
-            margin = tk.S6 if self.viewport().width() < 720 else tk.PAGE_H
-            self.vbox.setContentsMargins(margin, tk.PAGE_TOP, margin, tk.PAGE_TOP + tk.S2)
+        if hasattr(self, "head"):
+            self._place_head()
 
 
 class ResponsiveColumns(QWidget):
@@ -2364,6 +2431,9 @@ class JoinedSettingCard(SettingCard):
         self.update()
 
     def paintEvent(self, event):
+        if self.plain is not None:
+            super().paintEvent(event)
+            return
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
         rect = QRectF(self.rect()).adjusted(.5, .5, -.5, -.5)
@@ -2472,7 +2542,8 @@ class Badge(QWidget):
         if kind:
             self.kind = kind
         fm = QFontMetricsF(self.font())
-        self.setFixedSize(int(fm.horizontalAdvance(text)) + (24 if self.dot else 14), 20)
+        self.full_w = int(fm.horizontalAdvance(text)) + (24 if self.dot else 14)
+        self.setFixedSize(self.full_w, 20)
         self.setToolTip(tip)
         self.setAccessibleName(text)
         self.update()
@@ -2502,16 +2573,21 @@ class Badge(QWidget):
             p.drawEllipse(QRectF(x, r.height() / 2 - 3, 6, 6))
             x += 10
         p.setPen(fg)
-        p.drawText(QRectF(x, 0, r.width() - x - 6, r.height()), Qt.AlignLeft | Qt.AlignVCenter, self.text)
+        w = r.width() - x - 6
+        text = self.text if w >= QFontMetricsF(self.font()).horizontalAdvance(self.text) - 1 else \
+            QFontMetricsF(self.font()).elidedText(self.text, Qt.ElideRight, w)
+        p.drawText(QRectF(x, 0, w, r.height()), Qt.AlignLeft | Qt.AlignVCenter, text)
 
 
 class BadgeRow(QWidget):
     """一排徽章。set([(文字, 种类), ...]) 或 (文字, 种类, 提示[, 是否带点])。
     自己排版：从左往右放，放不下的整块藏起来（不重叠、不撑宽父控件），全部内容在悬停提示里。"""
     GAP = 4
+    SQUEEZE = 56  # squeeze 时：剩下的地方至少这么宽才放缩短的徽章
 
-    def __init__(self, parent=None) -> None:
+    def __init__(self, parent=None, squeeze: bool = False) -> None:
         super().__init__(parent)
+        self.squeeze = squeeze  # 放不下的那个缩短、末尾省略，而不是整块藏掉（提示卡没有悬停提示，藏了就看不到了）
         self.badges: list[Badge] = []
         self._n = 0
         self.setFixedHeight(20)
@@ -2532,7 +2608,7 @@ class BadgeRow(QWidget):
         self._place()
 
     def sizeHint(self) -> QSize:
-        w = sum(b.width() for b in self.badges[:self._n]) + self.GAP * max(0, self._n - 1)
+        w = sum(b.full_w for b in self.badges[:self._n]) + self.GAP * max(0, self._n - 1)
         return QSize(w, 20)
 
     def minimumSizeHint(self) -> QSize:
@@ -2543,6 +2619,10 @@ class BadgeRow(QWidget):
     def _place(self) -> None:
         x = 0
         for i, b in enumerate(self.badges[:self._n]):
+            if self.squeeze:
+                b.setFixedWidth(b.full_w)
+                if x + b.width() > self.width() and self.width() - x >= self.SQUEEZE:
+                    b.setFixedWidth(self.width() - x)
             fits = x + b.width() <= self.width()
             b.setVisible(fits)
             if fits:
@@ -2617,6 +2697,12 @@ def mix_color(a: QColor, b: QColor, t: float) -> QColor:
 
 def lerp(a: float, b: float, t: float) -> float:
     return a + (b - a) * t
+
+
+def discard(w: QWidget) -> None:
+    """重建一块内容时丢掉旧控件。deleteLater 要等下一轮事件循环才真删，先藏起来，免得和新的叠在一起。"""
+    w.hide()
+    w.deleteLater()
 
 
 class Tween(QObject):
@@ -2859,75 +2945,6 @@ class SwapLabel(QWidget):
         p.drawText(QRectF(0, 0, w, h), align, fm.elidedText(self._text, Qt.ElideRight, w))
 
 
-class NavIndicator(QWidget):
-    """导航栏选中项的黄色竖条：换页时从旧项滑到新项，前沿先走、后沿跟上（先伸长再缩回，照 Win11 NavigationView）。
-    盖在导航面板上、不接鼠标；导航按钮自己不画竖条。"""
-
-    def __init__(self, panel: QWidget) -> None:
-        super().__init__(panel)
-        self.panel = panel
-        self.setAttribute(Qt.WA_TransparentForMouseEvents)
-        self.setGeometry(panel.rect())
-        panel.installEventFilter(self)
-        self.cur = self.prev = None
-        self.tw = Tween(self, 1.0, tk.T_PAGE, QEasingCurve(QEasingCurve.Linear))
-        self._curve = tk.ease_move()
-        self.show()
-
-    def eventFilter(self, obj, e) -> bool:
-        if obj is self.panel and e.type() in (QEvent.Resize, QEvent.LayoutRequest, QEvent.Show):
-            self.setGeometry(self.panel.rect())
-            self.raise_()
-            self.update()
-        return False
-
-    def _selected(self):
-        return self.panel.currentWidget()
-
-    def sync(self) -> None:
-        w = self._selected()
-        self.raise_()
-        if w is self.cur:
-            self.update()
-            return
-        self.prev, self.cur = self.cur, w
-        if self.prev is None or w is None:
-            self.tw.jump(1.0)
-        else:
-            self.tw.to(1.0, start=0.0)
-        self.update()
-
-    def _bar(self, w) -> QRectF | None:
-        try:
-            if not w.isVisible():
-                return None
-            pos = w.mapTo(self.panel, QPoint(0, 0))
-            return QRectF(pos.x(), pos.y() + 10, 3, 16)
-        except RuntimeError:  # 按钮已删除
-            return None
-
-    def paintEvent(self, e) -> None:
-        b = self._bar(self.cur) if self.cur is not None else None
-        if b is None:
-            return
-        t = self.tw.value
-        a = self._bar(self.prev) if (t < 1.0 and self.prev is not None) else None
-        r = b
-        if a is not None:
-            lead = self._curve.valueForProgress(min(1.0, t / 0.6))
-            trail = self._curve.valueForProgress(max(0.0, (t - 0.4) / 0.6))
-            if b.top() > a.top():  # 往下：下沿先走
-                top, bot = lerp(a.top(), b.top(), trail), lerp(a.bottom(), b.bottom(), lead)
-            else:
-                top, bot = lerp(a.top(), b.top(), lead), lerp(a.bottom(), b.bottom(), trail)
-            r = QRectF(b.left(), top, 3, max(3.0, bot - top))
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        p.setPen(Qt.NoPen)
-        p.setBrush(QColor(tk.BRAND))
-        p.drawRoundedRect(r, 1.5, 1.5)
-
-
 class RevealOverlay(QWidget):
     """卡片依次飞入（换页、换场景、从托盘打开窗口）：每块错开 tk.STAGGER，从下面 tk.RISE_PAGE 升上来并淡入（T_PAGE）。
     先给每块截图，盖一层页面底色，按进度画截图，播完删掉自己；不接鼠标，播放时照常能点；一滚动就提前结束。
@@ -3083,6 +3100,12 @@ class Chevron(QWidget):
         FIF.CHEVRON_DOWN_MED.render(p, QRectF(-6, -6, 12, 12))
 
 
+def still_pressed() -> bool:
+    """鼠标左键还按着：这时的「离开」不作废点击，松开时再看还在不在上面。
+    屏幕上有别的程序的透明穿透层时，Windows 会在按下和松开之间误发一次离开，那一块就怎么点都没反应。"""
+    return bool(QApplication.mouseButtons() & Qt.LeftButton)
+
+
 class ExpandCard(JoinedSettingCard):
     """能展开的设置卡（Win11「设置」的展开卡）：收起时标题下面用徽章做摘要，点整张卡展开 / 收起 body。"""
 
@@ -3155,7 +3178,8 @@ class ExpandCard(JoinedSettingCard):
         self.update()
 
     def leaveEvent(self, e) -> None:
-        self._hover = self._down = False
+        self._hover = False
+        self._down = self._down and still_pressed()
         self._hv.to(0.0, tk.T_NORMAL)
         self.update()
 
@@ -3225,40 +3249,6 @@ def caption(text: str, parent) -> CaptionLabel:
     lbl.setMinimumHeight(tk.L_CAPTION)
     lbl.setTextColor(tk.color("text2", dark=False), tk.color("text2", dark=True))
     return lbl
-
-
-class _FitText:
-    """放不下时末尾省略，完整内容放悬停提示；最小宽度只要几个字，不把整行撑宽。地方够时和普通标签一样。"""
-
-    def __init__(self, parent=None) -> None:
-        super().__init__(parent)
-        self._full = ""
-
-    def text(self) -> str:
-        return self._full
-
-    def setText(self, text) -> None:
-        self._full = str(text or "")
-        self._elide()
-        self.updateGeometry()
-
-    def _elide(self) -> None:
-        fm = self.fontMetrics()
-        shown = fm.elidedText(self._full, Qt.ElideRight, self.width()) if self._full else ""
-        if shown != super().text():
-            super().setText(shown)
-        self.setToolTip(self._full if shown != self._full else "")
-
-    def sizeHint(self) -> QSize:
-        return QSize(self.fontMetrics().horizontalAdvance(self._full) + 2, super().sizeHint().height())
-
-    def minimumSizeHint(self) -> QSize:
-        hint = self.sizeHint()
-        return QSize(min(hint.width(), self.fontMetrics().horizontalAdvance("…") * 6), hint.height())
-
-    def resizeEvent(self, e) -> None:
-        super().resizeEvent(e)
-        self._elide()
 
 
 class FitCaption(_FitText, CaptionLabel):
@@ -3375,8 +3365,13 @@ class RateLadder(QWidget):
 # ============================================================
 #  产品展台（2026-12-01 用户选的效果图）：面板、产品图后面的柔光、落地阴影
 # ============================================================
+def paint_rule(p: QPainter, rect: QRectF) -> None:
+    """一块内容的开头：上边一条细线。页面本身就是一块面板，里面的块不再画卡片（和场景页「全部设置」一样）。"""
+    p.fillRect(QRectF(rect.x(), rect.y(), rect.width(), 1), tk.color("full_line"))
+
+
 def paint_panel(p: QPainter, rect: QRectF, radius: float = tk.R_PANEL, fill: QColor | None = None) -> None:
-    """展台面板：卡片底色 + 很淡的细边（不用粗边框分区，靠明暗和圆角）。"""
+    """能点、要和旁边分开的小块（一套配置、一个选项）：底色 + 很淡的细边。整块内容用 paint_rule。"""
     p.save()
     p.setPen(QPen(tk.color("panel_edge"), 1))
     p.setBrush(fill if fill is not None else tk.color("card"))
@@ -3411,6 +3406,20 @@ def is_photo(pix: QPixmap | None) -> bool:
     img = pix.toImage()
     w, h = img.width(), img.height()
     return all(img.pixelColor(x, y).alpha() > 240 for x, y in ((2, 2), (w - 3, 2), (2, h - 3), (w - 3, h - 3)))
+
+
+def solid_box(pix: QPixmap) -> QRect:
+    """产品图里真正有东西的范围：各家官网图四周的透明留白不一样，裁掉以后大小、阴影、对齐才一致。"""
+    img = pix.toImage()
+    small = img.scaled(160, 160, Qt.KeepAspectRatio, Qt.SmoothTransformation) if max(img.width(), img.height()) > 160 else img
+    ww, hh = small.width(), small.height()
+    on = [(x, y) for y in range(hh) for x in range(ww) if small.pixelColor(x, y).alpha() > 40]
+    if not on:
+        return img.rect()
+    kx, ky = img.width() / ww, img.height() / hh
+    x0, x1 = min(x for x, _ in on), max(x for x, _ in on) + 1
+    y0, y1 = min(y for _, y in on), max(y for _, y in on) + 1
+    return QRect(int(x0 * kx), int(y0 * ky), math.ceil((x1 - x0) * kx), math.ceil((y1 - y0) * ky)) & img.rect()
 
 
 # ---- 品牌 logo 淡水印（2026-12-02 用户要求：展台卡片下半部分、详情信息列的背景，作点缀识别）----
@@ -3519,12 +3528,19 @@ def paint_brand_mark(p: QPainter, rect: QRectF, brand: str, align=Qt.AlignRight 
     p.restore()
 
 
+def short_reason(text: str) -> str:
+    """格子里只有一小行：去掉括号里的补充说明。"""
+    if "有线模式下不修改轮询率" in (text or ""):
+        return "插着线时不改轮询率"
+    return re.sub(r"（[^（）]*）", "", text or "").strip()
+
+
 class ShowTile(QWidget):
-    """概览「我的设备」的展台卡片（2026-12-01 效果图）：上面产品图（柔光 + 落地阴影），下面
-    状态点 · 名称 / 一个大号细体读数（单位小灰字）/ 一道细条（电量或第几套配置）/ 一行小字。
+    """概览「我的设备」的一格，和场景页面板里的格子同一种样子：产品图靠左、下面粗体读数、状态点 · 名称、
+    一道细条（电量或第几套配置）、一行小字。不画卡片，鼠标移上来才铺底。
     接口和 DeviceTile 一样（TileGrid 共用）；内容由 set_spec 给，全部自己画。"""
     clicked = Signal()
-    ART_H, H = 124, 232
+    ART_H, H = 100, 200
 
     def __init__(self, kind: str, stem: str, parent=None) -> None:
         super().__init__(parent)
@@ -3537,11 +3553,12 @@ class ShowTile(QWidget):
         self._kbd_focus = False
         self.spec: dict = {}
         self.mark = None
-        self.art = DeviceArt(kind, self, stem, w=120, h=self.ART_H - 26, stage=False)
+        self.art = DeviceArt(kind, self, stem, w=120, h=self.ART_H, stage=False)
         self.art.glow = False
-        self.art.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.art.hide()  # 只借它读图和画插画
+        self._shot: tuple | None = None
         # 动效：悬停淡入 + 产品图轻轻放大；细条长度 / 配置格补间；读数换数；刚连上时状态点扩散一圈
-        self._hv = Tween(self, 0.0, tk.T_NORMAL, on_step=self._hover_step)
+        self._hv = Tween(self, 0.0, tk.T_NORMAL)
         self._bar = Tween(self, 0.0, tk.T_ENTER)
         self._step_pos = Tween(self, 0.0, tk.T_ENTER, tk.ease_move())
         self._swap = Tween(self, 1.0, tk.T_ENTER)
@@ -3580,7 +3597,6 @@ class ShowTile(QWidget):
         self.setToolTip("\n".join(t for t in tip if t))
         self.setAccessibleName(s.get("name", ""))
         self.setAccessibleDescription(" ".join(t for t in (s.get("big_text", ""), s.get("sub", "")) if t))
-        self._place_art()
         self.update()
 
     def set_badge(self, item) -> None:
@@ -3592,25 +3608,6 @@ class ShowTile(QWidget):
         if self.selected != selected:
             self.selected = selected
             self.update()
-
-    # ---- 布局 ----
-    def _place_art(self) -> None:
-        photo = is_photo(self.art.pix)
-        self.art.setVisible(not photo)
-        zoom = 1.0 + (tk.HOVER_ZOOM - 1.0) * self._hv.value if hasattr(self, "_hv") else 1.0
-        w = max(60, min(self.width() - 24, 150))
-        aw, ah = round(w * zoom), round((self.ART_H - 26) * zoom)
-        self.art.setFixedSize(aw, ah)
-        self.art.move((self.width() - aw) // 2, 12 + (self.ART_H - 26 - ah) // 2)
-
-    def _hover_step(self) -> None:
-        if not is_photo(self.art.pix):
-            self._place_art()
-        self.update()
-
-    def resizeEvent(self, e) -> None:
-        super().resizeEvent(e)
-        self._place_art()
 
     # ---- 交互（和 DeviceTile 一样） ----
     def focusInEvent(self, e) -> None:
@@ -3637,7 +3634,8 @@ class ShowTile(QWidget):
         self.update()
 
     def leaveEvent(self, e) -> None:
-        self._hover = self._down = False
+        self._hover = False
+        self._down = self._down and still_pressed()
         self._hv.to(0.0, tk.T_NORMAL)
         self.update()
 
@@ -3666,154 +3664,92 @@ class ShowTile(QWidget):
     def paintEvent(self, e) -> None:
         p = QPainter(self)
         p.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing | QPainter.SmoothPixmapTransform)
-        s = self.spec
+        s, r = self.spec, QRectF(self.rect())
         off = bool(s.get("off"))
-        r = QRectF(self.rect())
-        fill = tk.color("card2" if (self._down or off) else "card")
-        paint_panel(p, r, fill=fill)
-        path = QPainterPath()
-        path.addRoundedRect(r.adjusted(1, 1, -1, -1), tk.R_PANEL - 1, tk.R_PANEL - 1)
-        art_r = QRectF(1, 1, r.width() - 2, self.ART_H)
-        if is_photo(self.art.pix):  # 实拍照：铺满上半部分，下沿渐隐到卡片底色
-            p.save()
-            p.setClipPath(path)
-            pm = self.art.pix
-            zoom = 1.0 + (tk.HOVER_ZOOM - 1.0) * self._hv.value  # 悬停：照片轻轻放大
-            sc = max(art_r.width() / pm.width(), art_r.height() / pm.height()) * zoom
-            sw, sh = art_r.width() / sc, art_r.height() / sc
-            src = QRectF((pm.width() - sw) / 2, (pm.height() - sh) * 0.6, sw, sh)
-            p.drawPixmap(art_r, pm, src)
-            fade = QLinearGradient(QPointF(0, art_r.top() + art_r.height() * 0.5), QPointF(0, art_r.bottom()))
-            c0 = QColor(fill)
-            c0.setAlpha(0)
-            fade.setColorAt(0, c0)
-            fade.setColorAt(1, fill)
-            p.fillRect(art_r, fade)
-            p.restore()
-        elif not off:
-            clip = QPainterPath()
-            clip.addRoundedRect(art_r, tk.R_PANEL - 1, tk.R_PANEL - 1)
-            clip = clip.intersected(path)
-            paint_spot(p, art_r, clip)  # 落地阴影由 DeviceArt 自己画
-        # 下半部分右边：品牌 logo 淡水印（和大号读数同一行，不压名字）
-        # 先量大号读数有多宽：logo 只占它右边剩下的地方；高度止于细条上方
-        read_end = 16.0
-        for text, big in ((s.get("pre", ""), False), (s.get("big", "—"), True),
-                          ((" " + s["unit"]) if s.get("unit") else "", False)):
-            if text:
-                f = tk.display_font(tk.F_STAT, self.font()) if big else tk.font(tk.F_BODY, base=self.font())
-                read_end += QFontMetricsF(f).horizontalAdvance(text) + (0 if big else 2)
-        left = max(r.width() * 0.42, read_end + 16)
-        if r.width() - 14 - left >= 44:
-            paint_brand_mark(p, QRectF(left, self.ART_H + 38, r.width() - 14 - left, 30), s.get("brand", ""))
-        if getattr(self.art, "dim", False) != off:
-            self.art.dim = off
-            self.art.update()
-        x, w = 16.0, r.width() - 32
-        y = self.ART_H + 10
+        if self._hv.value > 0 or self._down:
+            p.setOpacity(1.0 if self._down else self._hv.value)
+            p.setPen(Qt.NoPen)
+            p.setBrush(tk.color("hover"))
+            p.drawRoundedRect(r, tk.R_CARD, tk.R_CARD)
+            p.setOpacity(1.0)
+        x, w = 10.0, r.width() - 20
+        # 产品图：靠左对齐到文字、底边在一条线上；没连着的变淡
+        pm = SettingCell._pixmap(self, int(min(w, 150)), self.ART_H)
+        p.setOpacity(0.42 if off else 1.0)
+        left, low = (0.0, 0.0) if is_photo(self.art.pix) else SettingCell._gaps(self, pm)
+        p.drawPixmap(QPointF(x - left, 10 + low - SettingCell.LIFT), pm)
+        p.setOpacity(1.0)
+        # 读数
+        y = 10.0 + self.ART_H + 8
+        f = wall_font(tk.F_SUBTITLE, self.font(), not off)
+
+        def reading(parts: tuple) -> None:
+            pre, big, unit = parts
+            p.setFont(f)
+            p.setPen(tk.color("text2" if off else "text"))
+            p.drawText(QRectF(x, y, w, 26), Qt.AlignVCenter | Qt.AlignLeft, QFontMetricsF(f).elidedText(
+                pre + big + (unit if unit == "%" else " " + unit if unit else ""), Qt.ElideRight, w))
+        p.save()
+        p.setClipRect(QRectF(0, y - 2, r.width(), 30))
+        flow_draw(p, self._swap.value, 0, tk.RISE, lambda: reading(self._parts(s)),
+                  (lambda: reading(self._old_parts)) if self._old_parts else None)
+        p.restore()
         # 状态点 + 名称
+        y += 27
         dot = self._dot_color()
-        p.setPen(Qt.NoPen)
         if dot is None:
             p.setPen(QPen(tk.color("text3"), 1))
             p.setBrush(Qt.NoBrush)
         else:
+            p.setPen(Qt.NoPen)
             p.setBrush(dot)
-        p.drawEllipse(QRectF(x, y + 7, 6, 6))
+        p.drawEllipse(QRectF(x, y + 6, 6, 6))
         if dot is not None and self._pulse.value < 1.0:  # 刚连上：状态点外扩散一圈
             k = self._pulse.value
             ring = QColor(dot)
             ring.setAlphaF(0.6 * (1.0 - k))
             p.setPen(QPen(ring, 1.5))
             p.setBrush(Qt.NoBrush)
-            rad = 3 + 9 * k
-            p.drawEllipse(QPointF(x + 3, y + 10), rad, rad)
-            p.setPen(Qt.NoPen)
-        name_f = tk.font(tk.F_BODY, QFont.DemiBold, self.font())
-        p.setFont(name_f)
-        p.setPen(tk.color("text3" if off else "text"))
-        draw_text_gray(p, QRectF(x + 12, y, w - 12, 20), Qt.AlignVCenter | Qt.AlignLeft,
-                   QFontMetricsF(name_f).elidedText(s.get("short") or s.get("name", ""), Qt.ElideRight, w - 12))
-        y += 24
-        # 大号读数：前缀（「配置」）+ 数字 + 单位，前后缀小一号灰字
-        big_f = tk.display_font(tk.F_STAT, self.font())
-        small_f = tk.font(tk.F_BODY, base=self.font())
-        base = y + QFontMetricsF(big_f).ascent()
-
-        def draw_reading(pre: str, big: str, unit: str, dy: float, op: float) -> None:
-            parts = [(pre, small_f, tk.color("text3")),
-                     (big, big_f, tk.color("text3" if off else "text")),
-                     ((" " + unit) if unit else "", small_f, tk.color("text3"))]
-            bx = x
-            p.setOpacity(op)
-            for text, f, col in parts:
-                if not text:
-                    continue
-                p.setFont(f)
-                p.setPen(col)
-                p.drawText(QPointF(bx, base + dy), text)
-                bx += QFontMetricsF(f).horizontalAdvance(text) + (2 if f is small_f else 0)
-            p.setOpacity(1.0)
-
-        k = self._swap.value
-        if k < 1.0 and self._old_parts:  # 读数变了：旧的往上淡出、新的从下面升上来
-            p.save()
-            p.setClipRect(QRectF(0, y - 2, r.width(), 44))
-            draw_reading(*self._old_parts, -tk.RISE * k, 1.0 - k)
-            draw_reading(*self._parts(s), tk.RISE * (1.0 - k), k)
-            p.restore()
-        else:
-            draw_reading(*self._parts(s), 0.0, 1.0)
-        y += 42
+            p.drawEllipse(QPointF(x + 3, y + 9), 3 + 9 * k, 3 + 9 * k)
+        cap = wall_font(tk.F_CAPTION, self.font())
+        p.setFont(cap)
+        p.setPen(tk.color("text2"))
+        p.drawText(QRectF(x + 12, y, w - 12, 18), Qt.AlignVCenter | Qt.AlignLeft,
+                   QFontMetricsF(cap).elidedText(s.get("short") or s.get("name", ""), Qt.ElideRight, w - 12))
         # 细条：电量（0~1）或「第几套配置」分段
-        bar = s.get("bar")
-        steps = s.get("steps")
+        y += 23
+        bar, steps, bw = s.get("bar"), s.get("steps"), min(w, 150.0)
         p.setPen(Qt.NoPen)
+        p.setBrush(tk.color("track"))
         if steps:
             cur, n = steps
-            gap = 3
-            sw = (w - gap * (n - 1)) / n
-            p.setBrush(tk.color("track"))
+            sw = (bw - 3 * (n - 1)) / n
             for i in range(n):
-                p.drawRoundedRect(QRectF(x + i * (sw + gap), y, sw, 3), 1.5, 1.5)
-            pos = max(0.0, min(n - 1.0, self._step_pos.value))  # 换配置：黄格滑到新的一格
-            p.setBrush(QColor(tk.BRAND))
-            p.drawRoundedRect(QRectF(x + pos * (sw + gap), y, sw, 3), 1.5, 1.5)
+                p.drawRoundedRect(QRectF(x + i * (sw + 3), y, sw, 3), 1.5, 1.5)
+            pos = max(0.0, min(n - 1.0, self._step_pos.value))  # 换配置：滑到新的一格
+            p.setBrush(tk.color("text"))
+            p.drawRoundedRect(QRectF(x + pos * (sw + 3), y, sw, 3), 1.5, 1.5)
         elif bar is not None:
-            p.setBrush(tk.color("track"))
-            p.drawRoundedRect(QRectF(x, y, w, 3), 1.5, 1.5)
-            col = (tk.color("ok") if s.get("charging") else tk.color("bad") if s.get("low") else
-                   tk.color("text3") if s.get("neutral_bar") else QColor(tk.BRAND))
-            p.setBrush(col)
-            p.drawRoundedRect(QRectF(x, y, max(3.0, w * max(0.0, min(1.0, self._bar.value))), 3), 1.5, 1.5)
-        y += 10
+            p.drawRoundedRect(QRectF(x, y, bw, 3), 1.5, 1.5)
+            p.setBrush(tk.color("ok" if s.get("charging") else "bad" if s.get("low") else "text"))
+            p.drawRoundedRect(QRectF(x, y, max(3.0, bw * max(0.0, min(1.0, self._bar.value))), 3), 1.5, 1.5)
         # 一行小字：跳过 / 失败时写原因
+        y += 7
         sub, role = s.get("sub", ""), "text3"
         m = self.mark
-        if m and m[1] in ("warn", "bad"):
-            sub = f"{m[0]} · {m[2]}" if len(m) > 2 and m[2] else m[0]
-            role = "bad" if m[1] == "bad" else "accent_text"
-        elif off:
+        if off:  # 没连着：直接写「未连接」，不重复「已跳过 · 没找到 …」（完整原因在悬停提示里）
             role = "accent_text"
-        cap = tk.font(tk.F_CAPTION, base=self.font())
+        elif m and m[1] in ("warn", "bad"):
+            why = short_reason(m[2]) if len(m) > 2 else ""
+            sub = f"{m[0]} · {why}" if why else m[0]
+            role = "bad" if m[1] == "bad" else "accent_text"
         p.setFont(cap)
         p.setPen(tk.color(role))
-        p.drawText(QRectF(x, y, w, 18), Qt.AlignVCenter | Qt.AlignLeft,
-                   QFontMetricsF(cap).elidedText(sub, Qt.ElideRight, w))
-        if self._hv.value > 0 and not self._down:  # 悬停底色淡入
-            p.setOpacity(self._hv.value)
-            p.setPen(Qt.NoPen)
-            p.setBrush(tk.color("hover"))
-            p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), tk.R_PANEL, tk.R_PANEL)
-            p.setOpacity(1.0)
-        if self.selected:
-            p.setPen(QPen(QColor(tk.BRAND), 1.5))
-            p.setBrush(Qt.NoBrush)
-            p.drawRoundedRect(r.adjusted(0.75, 0.75, -0.75, -0.75), tk.R_PANEL, tk.R_PANEL)
+        p.drawText(QRectF(x, y, w, 18), Qt.AlignVCenter | Qt.AlignLeft, QFontMetricsF(cap).elidedText(sub, Qt.ElideRight, w))
         if self._kbd_focus and self.hasFocus():
             p.setPen(QPen(tk.color("text"), 2))
             p.setBrush(Qt.NoBrush)
-            p.drawRoundedRect(r.adjusted(2, 2, -2, -2), tk.R_PANEL - 2, tk.R_PANEL - 2)
+            p.drawRoundedRect(r.adjusted(1, 1, -1, -1), tk.R_CARD, tk.R_CARD)
 
 
 class DeviceTile(QWidget):
@@ -3825,13 +3761,13 @@ class DeviceTile(QWidget):
         super().__init__(parent)
         self.compact = compact
         self.setCursor(Qt.PointingHandCursor)
-        self.setFixedHeight(48 if compact else 84)
+        self.setFixedHeight(DeviceStrip.TILE_H if compact else 84)
         self.setFocusPolicy(Qt.StrongFocus)
         self.selected = False
         self._hover = self._down = False
         self._hv = Tween(self, 0.0, tk.T_FAST)  # 悬停底色淡入淡出
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(*((6, 6, 12, 6) if compact else (10, 10, 14, 10)))
+        lay.setContentsMargins(*((10, 6, 10, 6) if compact else (10, 10, 14, 10)))
         lay.setSpacing(8 if compact else 12)
         aw, ah = (30, 34) if compact else (56, 64)
         if kind in ("sonar", "other"):  # 软件功能 / 其他外设合集，没有产品图：用图标
@@ -3891,11 +3827,28 @@ class DeviceTile(QWidget):
         self.setToolTip(chr(10).join(t for t in (s["name"], s.get("status", ""), s.get("extra", "")) if t))
         self.name.setText(name)
         self.status.setText(val)
-        role = "text3" if s.get("off") else ("ok" if s.get("charging") else "text2")
+        role = "strip_text2"
         self.status.setTextColor(tk.color(role, dark=False), tk.color(role, dark=True))
         fm = self.name.fontMetrics()
         w = int(max(fm.horizontalAdvance(name), self.status.fontMetrics().horizontalAdvance(val))) + 6 + 30 + 8 + 14
-        self.setFixedWidth(min(220, w))
+        self.nat_w = min(220, w)
+        self._fit_compact()
+
+    nat_w = 90
+
+    def _fit_compact(self) -> None:
+        room = self.width() - 10 - 30 - self.layout().spacing() - 10
+        for lbl, t in zip((self.name, self.status), self._texts):
+            shown = lbl.fontMetrics().elidedText(t, Qt.ElideRight, max(20, room))
+            if shown != lbl.text():
+                lbl.setText(shown)
+
+    def set_brief(self, brief: bool) -> None:
+        """窄窗口：只留产品图（名字在悬停提示里）。"""
+        self.name.setVisible(not brief)
+        self.status.setVisible(not brief)
+        side = max(0, (self.width() - 30) // 2) if brief else 10  # 只剩图：居中
+        self.layout().setContentsMargins(side, 6, 0 if brief else 10, 6)
 
     def set(self, name: str, status: str, pct: int | None = None, charging: bool = False,
             extra: str = "", show_batt: bool = True) -> None:
@@ -3922,6 +3875,8 @@ class DeviceTile(QWidget):
 
     def _elide(self) -> None:
         if self.compact:
+            if hasattr(self, "_texts"):
+                self._fit_compact()
             return
         name, status, extra = getattr(self, "_texts", ("", "", ""))
         room = max(40, self.width() - 56 - 12 - 24)
@@ -3940,7 +3895,7 @@ class DeviceTile(QWidget):
             self.selected = selected
             self.update()
             if self.compact and self.parentWidget() is not None:
-                self.parentWidget().update()  # 切换条的选中块由 DeviceStrip 画
+                self.parentWidget()._place()  # 选中块由 DeviceStrip 画；窄窗口里选中的那块要展开
 
     _kbd_focus = False  # 用键盘（Tab）移过来的焦点才画焦点框；点击 / 程序给的焦点不画，免得和「选中」混在一起
 
@@ -3968,7 +3923,8 @@ class DeviceTile(QWidget):
         self.update()
 
     def leaveEvent(self, e) -> None:
-        self._hover = self._down = False
+        self._hover = False
+        self._down = self._down and still_pressed()
         self._hv.to(0.0, tk.T_NORMAL)
         self.update()
 
@@ -3987,14 +3943,11 @@ class DeviceTile(QWidget):
         p.setRenderHint(QPainter.Antialiasing)
         r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
         if self.compact:  # 切换条里的标签：选中的铺底 + 黄线由 DeviceStrip 画（换设备时滑过去），这里只画悬停
-            strip = isinstance(self.parentWidget(), DeviceStrip)
-            if not strip and self.selected:
-                DeviceStrip.paint_pill(p, r)
-            elif not self.selected and (self._hv.value > 0 or self._down):
+            if not self.selected and (self._hv.value > 0 or self._down):
                 p.setOpacity(1.0 if self._down else self._hv.value)
                 p.setPen(Qt.NoPen)
                 p.setBrush(tk.color("hover"))
-                p.drawRoundedRect(r, 9, 9)
+                p.drawRoundedRect(QRectF(self.rect()), tk.R_WALL, tk.R_WALL)
                 p.setOpacity(1.0)
             if self._kbd_focus and self.hasFocus():
                 p.setPen(QPen(tk.color("text"), 2))
@@ -4036,10 +3989,9 @@ class DeviceArt(QWidget):
     """设备图片（官网图 / 用户自选图；都没有时画原创插画）。kind = mouse / headset
 
     w, h：尺寸；stage：是否画“展台”底（浅灰竖向渐变 + 落地阴影）；
-    鼠标是俯视图，统一倾斜 TILT 度，按高度对齐（鼠标占框高 90%，耳机 85%）。
+    图摆正，不倾斜；按高度对齐（鼠标占框高 86%，其他 80%）。
     同一个 stem 的所有实例共用一张图，任何一处换图后 reload() 会刷新全部。
     """
-    TILT = -14
     _all: "list[DeviceArt]" = []
 
     def __init__(self, kind: str = "mouse", parent=None, stem: str | None = None,
@@ -4051,6 +4003,7 @@ class DeviceArt(QWidget):
         self.setFixedSize(w, h or w)
         self.pix: QPixmap | None = None
         self._cache: tuple | None = None
+        self._box: QRect | None = None
         DeviceArt._all.append(self)
         self._load()
 
@@ -4064,7 +4017,7 @@ class DeviceArt(QWidget):
         self.pix = QPixmap(str(p)) if p else None
         if self.pix is not None and self.pix.isNull():
             self.pix = None
-        self._cache = None
+        self._cache = self._box = None
         self.update()
 
     def reload(self) -> None:
@@ -4135,15 +4088,14 @@ class DeviceArt(QWidget):
         p.restore()
 
     def _rendered(self) -> QPixmap:
-        """缩放 + 倾斜后的图片（按尺寸缓存）。"""
+        """裁掉透明留白、缩放后的图片（按尺寸缓存）。"""
         dpr = self.devicePixelRatioF()
         key = (self.width(), self.height(), dpr, self.kind)
         if self._cache and self._cache[0] == key:
             return self._cache[1]
-        from PySide6.QtGui import QTransform
-        src = self.pix
-        if self.kind == "mouse":
-            src = src.transformed(QTransform().rotate(self.TILT), Qt.SmoothTransformation)
+        if self._box is None:
+            self._box = self.pix.rect() if is_photo(self.pix) else solid_box(self.pix)
+        src = self.pix.copy(self._box) if self._box != self.pix.rect() else self.pix
         fill = 0.86 if self.kind == "mouse" else 0.80
         if not self.stage:
             fill += 0.08
@@ -4614,7 +4566,7 @@ class OfficialImageDialog(MessageBoxBase):
 
     def _load(self) -> None:
         for c in self.cards:
-            c.deleteLater()
+            discard(c)
         self.cards, self.items = [], []
         self.status.setText("正在获取图片列表…")
         kind, size, bridge = self.kind, self.img_size, self.bridge
@@ -4639,7 +4591,9 @@ class OfficialImageDialog(MessageBoxBase):
 
     def _on_items(self, items) -> None:
         if isinstance(items, Exception):
-            self.status.setText(f"连不上官网：{items}，可改用本地图片")
+            self.status.setWordWrap(True)
+            self.status.setText("连不上官网，拿不到图片。检查一下网络再试，或者改用本地图片。")
+            self.status.setToolTip(str(items))
             return
         self.items = items
         self.status.setText(f"共 {len(items)} 张")
@@ -4975,23 +4929,29 @@ class FactTile(QFrame):
         col.setSpacing(0)
         self.cap = fit_caption(self, label)  # 窄窗口下说明末尾省略，不把一排数值撑宽
         self.value = SwapLabel("—", self)  # 数变了换数（旧的上移淡出），刚读到不播
-        self.value.setFont(tk.display_font(self.VALUE_SIZE, self.value.font()))
+        self.value.setFont(wall_font(self.VALUE_SIZE, self.value.font(), True))
         col.addWidget(self.cap)
         col.addWidget(self.value)
         lay.addLayout(col, 1)
 
-    VALUE_SIZE = tk.F_STAT
+    VALUE_SIZE = tk.F_HERO
 
     def setText(self, text: str) -> None:  # 兼容原来直接给标签 setText 的代码
-        cjk = any(ch >= "\u2e80" for ch in text)
-        if cjk != getattr(self, "_cjk", False):
-            self._cjk = cjk
-            # 展台风格：大号细体（display_font 里数字 Bahnschrift Light、中文退回界面字体的细体）
-            self.value.setFont(tk.display_font(self.VALUE_SIZE))
         self.value.setText(text)
 
     def text(self) -> str:
         return self.value.text()
+
+    def resizeEvent(self, e) -> None:
+        super().resizeEvent(e)
+        QTimer.singleShot(0, self._align)
+
+    def _align(self) -> None:
+        """一行里的第一块不缩进，和标题、细线左对齐。"""
+        lay = self.layout()
+        m, left = lay.contentsMargins(), 0 if self._first_in_row() else 14
+        if m.left() != left:
+            lay.setContentsMargins(left, m.top(), m.right(), m.bottom())
 
     def _first_in_row(self) -> bool:
         par = self.parentWidget()
@@ -5021,6 +4981,7 @@ class HeroPanel(QFrame):
     def __init__(self, art: "DeviceArt", parent=None) -> None:
         super().__init__(parent)
         self.art = art
+        self._shot: tuple | None = None
         art.stage = False
         art.glow = False
         art.setFixedSize(self.STAGE_W - 48, 230)
@@ -5030,14 +4991,14 @@ class HeroPanel(QFrame):
         self.stage = QWidget(self)
         self.stage.setFixedWidth(self.STAGE_W)
         sl = QVBoxLayout(self.stage)
-        sl.setContentsMargins(24, 24, 24, 24)
+        sl.setContentsMargins(0, 8, 40, 8)
         sl.addStretch()
-        sl.addWidget(art, 0, Qt.AlignHCenter)
+        sl.addWidget(art, 0, Qt.AlignLeft)
         sl.addStretch()
-        self.stage.setMinimumHeight(300)
+        self.stage.setMinimumHeight(170 if art.kind == "keyboard" else 250)  # 键盘是扁的，不留一大块空
         lay.addWidget(self.stage)
         self.info = QVBoxLayout()
-        self.info.setContentsMargins(28, 24, 28, 22)
+        self.info.setContentsMargins(0, 8, 0, 14)
         self.info.setSpacing(2)
         lay.addLayout(self.info, 1)
         self._narrow = False
@@ -5047,13 +5008,11 @@ class HeroPanel(QFrame):
         sw = self.STAGE_NARROW if narrow else self.STAGE_W
         self.stage.setFixedWidth(sw)
         self.art.setFixedSize(sw - 48, 190 if narrow else 230)
-        m = tk.S4 + tk.S1 if narrow else 28
-        self.info.setContentsMargins(m, 24, m, 22)
 
     def minimumSizeHint(self) -> QSize:
         hint = super().minimumSizeHint()
         if not self._narrow:  # 窄了会收产品区：按收起后的宽度报，不然父布局永远不给窄
-            hint.setWidth(hint.width() - (self.STAGE_W - self.STAGE_NARROW) - 2 * (28 - tk.S4 - tk.S1))
+            hint.setWidth(hint.width() - (self.STAGE_W - self.STAGE_NARROW))
         return hint
 
     def resizeEvent(self, e) -> None:
@@ -5066,17 +5025,11 @@ class HeroPanel(QFrame):
         p = QPainter(self)
         p.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
         r = QRectF(self.rect())
-        paint_panel(p, r)
-        panel = QPainterPath()
-        panel.addRoundedRect(r.adjusted(1, 1, -1, -1), tk.R_PANEL - 1, tk.R_PANEL - 1)
-        sw = self.stage.width()
-        st = QRectF(1, 1, sw - 1, r.height() - 2)
+        st = QRectF(0, 8, self.stage.width() - 40, r.height() - 22)
         clip = QPainterPath()
-        clip.addRect(st)
-        clip = clip.intersected(panel)
-        photo = is_photo(self.art.pix)
-        self.art.setVisible(not photo)
-        if photo:
+        clip.addRoundedRect(st, tk.R_CARD, tk.R_CARD)
+        self.art.hide()  # 只借它读图和画插画
+        if is_photo(self.art.pix):
             pm = self.art.pix
             sc = max(st.width() / pm.width(), st.height() / pm.height())
             sw, sh = st.width() / sc, st.height() / sc
@@ -5084,14 +5037,10 @@ class HeroPanel(QFrame):
             p.setClipPath(clip)
             p.drawPixmap(st, pm, QRectF((pm.width() - sw) / 2, (pm.height() - sh) / 2, sw, sh))
             p.restore()
-        else:
-            paint_spot(p, st, clip)  # 落地阴影由 DeviceArt 自己画
-        p.setPen(QPen(tk.color("hair"), 1))
-        p.drawLine(QPointF(sw + 0.5, 1), QPointF(sw + 0.5, r.height() - 1))
-        # 信息列右上：品牌 logo 淡水印（和设备名同高，不压数值）
-        # 只占信息列右上角三分之一宽，不压到设备名
-        lw = (r.width() - sw - 56) * 0.34
-        paint_brand_mark(p, QRectF(r.width() - 28 - lw, 22, lw, 52), self.brand, Qt.AlignRight | Qt.AlignTop)
+        else:  # 靠左和标题对齐
+            w, h = int(st.width()), min(190 if self._narrow else 230, int(r.height()) - 22)
+            pm = SettingCell._pixmap(self, w, h)
+            p.drawPixmap(QPointF(-SettingCell._gaps(self, pm)[0], max(8.0, (r.height() - 14 - h) / 2)), pm)
 
     @property
     def brand(self) -> str:
@@ -5105,7 +5054,8 @@ class HeroPanel(QFrame):
     @brand.setter
     def brand(self, value: str) -> None:
         self._brand = value
-        self.update()
+        if self.window() is not self:
+            self.window().update()  # 水印画在页面标题右边
 
 
 def image_card(owner, kind: str, parent) -> SettingCard:
@@ -5619,7 +5569,7 @@ class RuntimeTile(FactTile):
             col.setSpacing(0)
             self.awake_cap = caption("实际使用（不含休眠）", self)
             self.awake = SwapLabel("—", self)
-            self.awake.setFont(tk.font(tk.F_SUBTITLE, QFont.Light, self.awake.font()))
+            self.awake.setFont(wall_font(tk.F_SUBTITLE, self.awake.font(), True))
             col.addWidget(self.awake_cap)
             col.addWidget(self.awake)
             self.layout().addLayout(col, 1)
@@ -5644,11 +5594,13 @@ class RuntimeTile(FactTile):
             self.badges.set([(w["wait"], "neutral")])
             return
         self.cap.setText(w["cap"])
-        self.setText(mouse_runtime.fmt_elapsed(r["elapsed"]))
+        self.setText(mouse_runtime.fmt_elapsed(r["elapsed"]))  # 时长要写全：先让徽章收起来
+        self.value.setMinimumWidth(math.ceil(QFontMetricsF(self.value.font()).horizontalAdvance(self.value.text())) + 4)
         if self.awake is not None:
             self.awake_cap.show()
             self.awake.show()
             self.awake.setText(mouse_runtime.fmt_elapsed(r.get("awake", 0.0)))
+            self.awake.setMinimumWidth(math.ceil(QFontMetricsF(self.awake.font()).horizontalAdvance(self.awake.text())) + 4)
             self.awake.setToolTip("鼠标醒着、Presto 每 20 秒都读得到电量的时间（休眠、关机、Presto 没开时不算）")
         items = []
         if r.get("remaining") is not None:
@@ -5704,18 +5656,16 @@ class FlipRow(QWidget):
 
 
 class PlainCard(QFrame):
-    """展台面板（2026-12-01：圆角 12、很淡的细边），里面放一个竖排布局 self.box。"""
+    """一块内容：上边一条细线，里面放一个竖排布局 self.box；左右不留边，和标题对齐。"""
 
-    def __init__(self, parent=None, margins=(20, 16, 20, 16), spacing: int = tk.S2) -> None:
+    def __init__(self, parent=None, margins=(0, 16, 0, 16), spacing: int = tk.S2) -> None:
         super().__init__(parent)
         self.box = QVBoxLayout(self)
         self.box.setContentsMargins(*margins)
         self.box.setSpacing(spacing)
 
     def paintEvent(self, e) -> None:
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        paint_panel(p, QRectF(self.rect()))
+        paint_rule(QPainter(self), QRectF(self.rect()))
 
 
 RAW_WAIT = 3.0  # 开了原始数据这么久还没推送：提示没有
@@ -6124,7 +6074,7 @@ class PadTestPanel(PlainCard):
     左右摇杆测试圈、握把震动测试、摇杆圆率测试。只在看得见时读手柄（离开页面马上停、停震、关原始数据）。"""
 
     def __init__(self, ctl, parent=None) -> None:
-        super().__init__(parent, margins=(20, 16, 20, 16), spacing=tk.S3)
+        super().__init__(parent, spacing=tk.S3)
         import pad_test as pt
         self.ctl = ctl
         self.tester = pt.DemoTester() if getattr(ctl, "demo", False) else pt.XInputTester()
@@ -6836,7 +6786,7 @@ class PadConfigEditor(PlainCard):
     SEND_DELAY = 250                       # 拖滑块时停手多久再发
 
     def __init__(self, ctl, parent=None) -> None:
-        super().__init__(parent, margins=(20, 16, 20, 16), spacing=tk.S3)
+        super().__init__(parent, spacing=tk.S3)
         import queue
         import flydigi_config as fc
         self.fc = fc
@@ -7909,7 +7859,7 @@ def _clear_grid(grid: QGridLayout) -> None:
     while grid.count():
         w = grid.takeAt(0).widget()
         if w is not None:
-            w.deleteLater()
+            discard(w)
 
 
 def _cell(text: str, parent, *, bold: bool = False, right: bool = False, muted: bool = False, small: bool = False):
@@ -8286,6 +8236,7 @@ class MouseCard(ImageMixin, QWidget):
         manual, self._manual = self._manual, False
         self.updated.setText(f"更新于 {info.get('time', '')}" + ("（演示数据）" if info.get("demo") else ""))
         if "error" in info:
+            self.note.show()
             self.note.setText(info["error"])
             self.v_conn.setText("未连接")
             for w in (self.v_rate, self.v_dpi, self.v_fw):
@@ -8312,9 +8263,11 @@ class MouseCard(ImageMixin, QWidget):
         self.v_uid.setText(info.get("uid") or "读不到（鼠标休眠时）")
         if not info.get("online"):
             self.note.setText("鼠标休眠或不在范围内，动一下再点「刷新」")
+            self.note.show()
             self._battery(None)
             return
         self.note.setText("有线连接：只读取信息，不修改轮询率" if info.get("wired") else "")
+        self.note.setVisible(bool(self.note.text()))  # 没话说时不留一行空白
         self._battery(info.get("battery"))
         r = info.get("polling_rate")
         self.v_rate.setText(f"{r} Hz" if r else "—")
@@ -8536,9 +8489,55 @@ def raw_device_name(hdev: int) -> str:
 rate_color = tk.rate_color
 
 
+class SceneGlyph:
+    """自己画的线条图形（图标集里没有的）：准星 / 盾牌 / 尖括号，16×16 网格。"""
+
+    def __init__(self, kind: str) -> None:
+        self.kind = kind
+
+    def render(self, p: QPainter, rect, color: QColor | None = None) -> None:
+        p.save()
+        p.translate(rect.x(), rect.y())
+        p.scale(rect.width() / 16, rect.height() / 16)
+        p.setPen(QPen(color or tk.color("text"), 1.3, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.setBrush(Qt.NoBrush)
+        q = QPainterPath()
+        lines = {"fps": ((8, 1, 8, 5), (8, 11, 8, 15), (1, 8, 5, 8), (11, 8, 15, 8)),
+                 "moba": ((8, 1.5, 14, 3.5), (14, 3.5, 14, 8), (8, 1.5, 2, 3.5), (2, 3.5, 2, 8), (8, 5, 8, 11)),
+                 "code": ((5, 4, 1, 8), (1, 8, 5, 12), (11, 4, 15, 8), (15, 8, 11, 12), (9.4, 3, 6.6, 13))}[self.kind]
+        for x1, y1, x2, y2 in lines:
+            q.moveTo(x1, y1)
+            q.lineTo(x2, y2)
+        if self.kind == "fps":
+            q.addEllipse(QRectF(3, 3, 10, 10))
+        elif self.kind == "moba":
+            q.moveTo(2, 8)
+            q.cubicTo(2, 11.5, 5, 13.5, 8, 14.8)
+            q.cubicTo(11, 13.5, 14, 11.5, 14, 8)
+        p.drawPath(q)
+        p.restore()
+
+
+SCENE_KINDS = (  # 读不到程序图标时用：程序名里有这些字 → 图形
+    (("cs2", "valorant", "apex", "cod", "overwatch", "r5apex"), SceneGlyph("fps")),
+    (("league", "dota", "starcraft", "aoe"), SceneGlyph("moba")),
+    (("photoshop", "illustrator", "blender", "figma", "3dsmax", "maya"), FIF.PALETTE),
+    (("code", "devenv", "idea", "pycharm", "word", "excel"), SceneGlyph("code")),
+    (("potplayer", "vlc", "mpv", "bilibili", "netflix"), FIF.PLAY))
+
+
+def scene_glyph(procs: list[str]):
+    for n in procs:  # 按程序顺序，第一个认得的说了算；程序名开头要对上（code 不能配成 cod）
+        stem = n.lower().removesuffix(".exe")
+        for words, icon in SCENE_KINDS:
+            if any(stem == w or (len(w) > 3 and stem.startswith(w)) for w in words):
+                return icon
+    return FIF.APPLICATION
+
+
 def scene_icon(procs: list[str], rate: int | None, glyph=None) -> QIcon:
     """场景列表用：本场景前两个程序的图标叠放；没有程序（默认场景）时画一个主页图标。
-    右下角小色点表示轮询率档位（只做辅助，文字里写着具体 Hz）。"""
+    读不到程序图标时按用途给一个图形。"""
     w, h, s = 44, 28, 24
     pm = QPixmap(w * 2, h * 2)
     pm.setDevicePixelRatio(2)
@@ -8551,16 +8550,13 @@ def scene_icon(procs: list[str], rate: int | None, glyph=None) -> QIcon:
         p.setPen(Qt.NoPen)
         p.setBrush(tk.color("sel"))
         p.drawRoundedRect(QRectF(2, 2, s, s), 5, 5)
-        (glyph or (FIF.HOME if not procs else FIF.APPLICATION)).render(p, QRectF(7, 7, 14, 14).toRect())
+        (glyph or (FIF.HOME if not procs else scene_glyph(procs))).render(p, QRectF(7, 7, 14, 14).toRect())
     for k, ic in enumerate(reversed(icons)):
         x = 2 + (len(icons) - 1 - k) * 14
         p.setPen(Qt.NoPen)
         p.setBrush(tk.color("card"))
         p.drawRoundedRect(QRectF(x - 1.5, 0.5, s + 3, s + 3), 6, 6)
         ic.paint(p, QRectF(x, 2, s, s).toRect())
-    p.setPen(QPen(tk.color("card"), 2))
-    p.setBrush(tk.rate_color(rate))
-    p.drawEllipse(QRectF(w - 12, h - 12, 10, 10))
     p.end()
     return QIcon(pm)
 
@@ -8699,379 +8695,6 @@ def _make_scene_delegate():
     return _SceneItemDelegate
 
 
-# ============================================================
-#  场景列表：拖动排序、左滑出按钮（2026-12-16 自己设计，替换原来照 React Bits 移植的碎纸机 / 左滑）
-#  上下拖：这一行浮起来跟着鼠标走，别的行给它让位；靠近上下边时列表自己滚；Esc 取消。
-#  左右拖：整行往左让开，右边露出「复制」「删除」，要点了才执行（没有「滑到底就删」，免得误删）。
-#  删除后这一行淡掉、下面的补上来；不弹确认，删错了点「撤销」。「默认」和「游戏（自动识别）」不能动。
-#  做法：不截图、不另盖一层。动的时候列表自己把每一行画在「原位置 + 偏移」上，文字和平时一样清楚。
-# ============================================================
-class SceneList(ListWidget):
-    removed = Signal(int)       # 行号
-    moved = Signal(int, int)    # 原行号 → 新行号
-    copied = Signal(int)
-
-    START = 8           # 鼠标动多少像素才算拖
-    BTN, GAP = 52, 4    # 左滑出来的按钮：宽度、间距
-    EDGE, SPEED = 36, 12  # 拖到离上下边多近开始自动滚、每一步最多滚多少
-
-    def __init__(self, parent=None) -> None:
-        super().__init__(parent)
-        self.movable = lambda row: False  # 行号 → 能不能拖 / 复制 / 删除
-        self.gestures = True              # 窄窗口里列表横着排：只能点
-        self.mode = ""                    # drag 正在拖 / drop 落回位置 / swipe 左滑（含停在打开状态）/ fold 删掉的行正在收起
-        self._row = -1
-        self._press: tuple[int, QPointF] | None = None
-        self._shift: dict[int, Tween] = {}   # 让位的行：行号 → 上下偏移
-        self._y = Tween(self, 0.0, tk.T_NORMAL, on_step=self._redraw)      # 拖着的行：现在的上边（内容坐标）
-        self._slide = Tween(self, 0.0, tk.T_NORMAL, on_step=self._redraw)  # 左滑：往左让开多少
-        self._fold = Tween(self, 0.0, tk.T_NORMAL, on_step=self._redraw)   # 删除：收起了多少（0~1）
-        self._grab = self._cursor = 0.0
-        self._slot = -1
-        self._base = 0.0
-        self._down = self._hot = ""          # 按下 / 悬停的是哪个按钮
-        self._turn = 0                       # 每收尾一次加一：还没走完的旧动画不再作数
-        self._scroller = QTimer(self, interval=16, timeout=self._auto_scroll)
-        self.model().modelReset.connect(self.reset_gesture)
-        self.model().rowsRemoved.connect(lambda *_a: self.reset_gesture())
-
-    # ---- 状态 ----
-    def busy(self) -> bool:
-        return bool(self.mode)
-
-    def panel_width(self) -> int:
-        return 2 * (self.BTN + self.GAP)
-
-    def is_open(self) -> bool:
-        """左滑停在打开的位置（两个按钮能点）。"""
-        return self.mode == "swipe" and self._press is None and self._slide.target > 0
-
-    def set_gestures(self, on: bool) -> None:
-        self.gestures = on
-        self.reset_gesture()
-
-    def reset_gesture(self) -> None:
-        self._turn += 1
-        self.mode, self._row, self._press, self._slot = "", -1, None, -1
-        self._down = self._hot = ""
-        self._scroller.stop()
-        for tw in (*self._shift.values(), self._y, self._slide, self._fold):
-            tw.anim.stop()
-            tw.value = tw.target = 0.0
-        self._shift.clear()
-        self.viewport().unsetCursor()
-        self._redraw()
-
-    def _redraw(self) -> None:
-        self.viewport().update()
-
-    def _hover(self, row: int) -> None:
-        super()._hover(-1 if self.busy() else row)  # 动的时候别的行不亮悬停底
-
-    def _then(self, tw: Tween, fn) -> None:
-        """补间走完再做；没有动画（系统关了动画 / 已经到位）就马上做。中途被取消（列表重建）就不做了。"""
-        turn = self._turn
-        if tw.running():
-            tw.anim.finished.connect(lambda: fn() if turn == self._turn else None, Qt.SingleShotConnection)
-        else:
-            fn()
-
-    def _rect(self, row: int) -> QRectF:
-        """一行平时在哪（视口坐标）。"""
-        return QRectF(self.visualItemRect(self.item(row)))
-
-    def _scroll(self) -> int:
-        return self.verticalScrollBar().value()
-
-    # ---- 拖动排序 ----
-    def _begin_drag(self, row: int, at: QPointF) -> None:
-        r = self._rect(row)
-        self.mode, self._row, self._slot = "drag", row, row
-        self._grab = at.y() - r.y()
-        self._y.jump(r.y() + self._scroll())
-        self._hover(-1)
-        self.viewport().setCursor(Qt.ClosedHandCursor)
-        self._scroller.start()
-
-    def _movable_rows(self) -> list[int]:
-        return [i for i in range(self.count()) if self.movable(i)]
-
-    def _drag_to(self, y: float) -> None:
-        """y：鼠标在视口里的高度。拖着的行跟过去；中线越过谁，谁就让开。"""
-        self._cursor = y
-        rows, off = self._movable_rows(), self._scroll()
-        first, last, own = self._rect(rows[0]), self._rect(rows[-1]), self._rect(self._row)
-        top = min(max(y - self._grab + off, first.y() + off), last.bottom() + off - own.height())
-        self._y.jump(top)
-        slot = self._row
-        for i in rows:
-            if i == self._row:
-                continue
-            mid = self._rect(i).center().y() + off
-            away = 0.0
-            if i < self._row and top < mid:
-                away, slot = own.height(), slot - 1
-            elif i > self._row and top + own.height() > mid:
-                away, slot = -own.height(), slot + 1
-            if i not in self._shift:
-                self._shift[i] = Tween(self, 0.0, tk.T_NORMAL, on_step=self._redraw)
-            self._shift[i].to(away)
-        self._slot = slot
-
-    def _auto_scroll(self) -> None:
-        if self.mode != "drag":
-            return
-        h, bar = self.viewport().height(), self.verticalScrollBar()
-        near = min(1.0, max(0.0, 1 - self._cursor / self.EDGE)), min(1.0, max(0.0, 1 - (h - self._cursor) / self.EDGE))
-        step = round((near[1] - near[0]) * self.SPEED)
-        if step:
-            was = bar.value()
-            bar.setValue(was + step)
-            if bar.value() != was:
-                self._drag_to(self._cursor)
-
-    def _drop(self, cancel: bool = False) -> None:
-        self._scroller.stop()
-        self.viewport().unsetCursor()
-        row, slot = self._row, self._row if cancel else self._slot
-        self.mode = "drop"
-        own = self._rect(row)
-        if cancel:
-            for tw in self._shift.values():
-                tw.to(0.0)
-        # 落下的位置：越过的那些行的高度加起来
-        passed = range(slot, row) if slot < row else range(row + 1, slot + 1)
-        dist = sum(self._rect(i).height() for i in passed) * (-1 if slot < row else 1)
-        self._y.to(own.y() + self._scroll() + dist)
-
-        def done() -> None:
-            if self.mode != "drop":
-                return
-            self.reset_gesture()
-            if slot != row:
-                self.moved.emit(row, slot)
-        self._then(self._y, done)
-
-    # ---- 左滑 ----
-    def _begin_swipe(self, row: int) -> None:
-        self.mode, self._row = "swipe", row
-        self._base = self._slide.value
-        self._hover(-1)
-
-    def _swipe_to(self, dx: float) -> None:
-        self._slide.jump(min(float(self.panel_width()), max(0.0, self._base - dx)))
-
-    def _end_swipe(self) -> None:
-        """松手：露出一小半就算想打开；本来开着的，推回去一小半就算想关上。"""
-        w = self.panel_width()
-        if self._slide.value > w * (0.35 if self._base <= 0 else 0.65):
-            self._slide.to(w)
-        else:
-            self.close_swipe()
-
-    def close_swipe(self) -> None:
-        if self.mode != "swipe":
-            return
-        self._press = None
-        self._slide.to(0.0)
-        self._then(self._slide, lambda: self.reset_gesture() if self.mode == "swipe" and self._slide.value <= 0 else None)
-
-    def button_rects(self) -> dict[str, QRectF]:
-        """两个按钮完全露出来时的位置（视口坐标）。"""
-        r = self._rect(self._row).adjusted(0, 2, 0, -2)
-        delete = QRectF(r.right() - self.BTN, r.y(), self.BTN, r.height())
-        return {"copy": delete.translated(-self.BTN - self.GAP, 0), "delete": delete}
-
-    def _button_at(self, pos: QPointF) -> str:
-        return next((k for k, r in self.button_rects().items() if r.contains(pos)), "") if self.is_open() else ""
-
-    def _click(self, which: str) -> None:
-        row = self._row
-        if which == "delete":
-            self.remove_row(row)
-        else:
-            self.reset_gesture()
-            self.copied.emit(row)
-
-    # ---- 删除 ----
-    def remove_row(self, row: int) -> None:
-        """淡掉、收起，再交给场景页删数据。左滑的「删除」和键盘 Delete 都走这里。"""
-        if not self.movable(row):
-            return
-        opened = self._slide.value if self.mode == "swipe" and self._row == row else 0.0
-        self.reset_gesture()
-        self.mode, self._row = "fold", row
-        self._slide.value = opened  # 从左滑点的删除：按钮跟着这一行一起收
-        self._fold.to(1.0, start=0.0)
-
-        def done() -> None:
-            if self.mode == "fold":
-                self.reset_gesture()
-                self.removed.emit(row)
-        self._then(self._fold, done)
-
-    # ---- 鼠标 / 键盘 ----
-    def mousePressEvent(self, e) -> None:
-        if not self.gestures or not self.busy():
-            super().mousePressEvent(e)
-            row = self.row(self.itemAt(e.position().toPoint()))
-            if self.gestures and e.button() == Qt.LeftButton and self.movable(row):
-                self._press = (row, e.position())
-            return
-        e.accept()
-        if self.mode != "swipe" or e.button() != Qt.LeftButton:
-            return
-        self._down = self._button_at(e.position())
-        if self._down:
-            self._redraw()
-        elif self._rect(self._row).contains(e.position()):
-            self._press = (self._row, e.position())  # 按在同一行上：可以接着推回去
-            self._base = self._slide.value
-        else:
-            self.close_swipe()
-
-    def mouseMoveEvent(self, e) -> None:
-        if self.mode == "drag":
-            self._drag_to(e.position().y())
-        elif self._press is not None and e.buttons() & Qt.LeftButton:
-            row, start = self._press
-            d = e.position() - start
-            if self.mode == "swipe":
-                self._swipe_to(d.x())
-            elif abs(d.x()) >= self.START and abs(d.x()) > abs(d.y()):
-                if d.x() < 0:
-                    self._begin_swipe(row)
-                    self._swipe_to(d.x())
-            elif abs(d.y()) >= self.START:
-                self._press = None
-                self._begin_drag(row, start)
-                self._drag_to(e.position().y())
-        elif self.busy():
-            hot = self._button_at(e.position())
-            if hot != self._hot:
-                self._hot = hot
-                self.viewport().setCursor(Qt.PointingHandCursor if hot else Qt.ArrowCursor)
-                self._redraw()
-        elif not e.buttons() & Qt.LeftButton or not self.gestures:  # 按着左键扫过别的行：不要跟着换选中
-            super().mouseMoveEvent(e)
-
-    def mouseReleaseEvent(self, e) -> None:
-        if e.button() != Qt.LeftButton:
-            super().mouseReleaseEvent(e)
-            return
-        press, self._press = self._press, None
-        if self.mode == "drag":
-            self._drop()
-        elif self._down:
-            which, self._down = self._down, ""
-            self._redraw()
-            if self._button_at(e.position()) == which:
-                self._click(which)
-        elif self.mode == "swipe" and press is not None:
-            if self._slide.value == self._base and self._base > 0:  # 开着时点一下这一行：关上
-                self.close_swipe()
-            else:
-                self._end_swipe()
-        elif not self.busy():
-            super().mouseReleaseEvent(e)
-
-    def keyPressEvent(self, e) -> None:
-        if e.key() == Qt.Key_Escape and self.mode in ("drag", "swipe"):
-            self._drop(cancel=True) if self.mode == "drag" else self.close_swipe()
-        elif self.busy():
-            e.accept()
-        elif self.gestures and e.key() in (Qt.Key_Delete, Qt.Key_Backspace) and self.movable(self.currentRow()):
-            self.remove_row(self.currentRow())
-        else:
-            super().keyPressEvent(e)
-
-    def wheelEvent(self, e) -> None:
-        if self.mode == "swipe":
-            self.close_swipe()
-        elif self.mode in ("drop", "fold"):
-            e.accept()
-            return
-        super().wheelEvent(e)
-
-    def hideEvent(self, e) -> None:
-        super().hideEvent(e)
-        self.reset_gesture()
-
-    # ---- 画 ----
-    def paintEvent(self, e) -> None:
-        if not self.busy():
-            super().paintEvent(e)
-            return
-        p = QPainter(self.viewport())
-        p.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing | QPainter.SmoothPixmapTransform)
-        view = QRectF(self.viewport().rect())
-        gone = self._rect(self._row).height() * self._fold.value if self.mode == "fold" else 0.0
-        lifted = self.mode in ("drag", "drop")
-        for i in range(self.count()):
-            if lifted and i == self._row:
-                continue
-            r = self._rect(i)
-            if i in self._shift:
-                r.translate(0, self._shift[i].value)
-            if gone and i > self._row:
-                r.translate(0, -gone)
-            if not r.intersects(view):
-                continue
-            if i != self._row:
-                self._paint_row(p, i, r)
-                continue
-            p.save()
-            p.setOpacity(1.0 - self._fold.value)
-            if gone:
-                p.setClipRect(QRectF(r.x(), r.y(), r.width(), r.height() - gone))
-            x = self._slide.value
-            if x > 0:
-                self._paint_buttons(p, r, x)
-                p.setClipRect(QRectF(r.x(), r.y(), r.width() - x, r.height() - gone), Qt.IntersectClip)
-            self._paint_row(p, i, r.translated(-x, 0))
-            p.restore()
-        if lifted:
-            own = self._rect(self._row)
-            r = QRectF(own.x(), self._y.value - self._scroll(), own.width(), own.height())
-            card = r.adjusted(.5, 2.5, -.5, -2.5)
-            ui_kit.paint_shadow(p, card, tk.R_CONTROL, 8, 30, 2)
-            p.setPen(QPen(tk.color("stroke2"), 1))
-            p.setBrush(tk.color("card"))
-            p.drawRoundedRect(card, 5, 5)
-            self._paint_row(p, self._row, r)
-
-    def _paint_row(self, p: QPainter, row: int, r: QRectF) -> None:
-        o = QStyleOptionViewItem()
-        self.initViewItemOption(o)
-        o.rect = r.toRect()
-        o.state |= QStyle.State_Enabled
-        o.state &= ~(QStyle.State_Selected | QStyle.State_HasFocus | QStyle.State_MouseOver)
-        if self.item(row).isSelected():
-            o.state |= QStyle.State_Selected
-        self.itemDelegate().paint(p, o, self.model().index(row, 0))
-
-    def _paint_buttons(self, p: QPainter, row: QRectF, x: float) -> None:
-        """按钮从右边跟着出来：露出多少画多少，完全打开时正好放下两个。"""
-        p.save()
-        p.setClipRect(QRectF(row.right() - x, row.y(), x, row.height()), Qt.IntersectClip)
-        dy = row.y() - self._rect(self._row).y()
-        for key, r in self.button_rects().items():
-            text, icon, ink = (("删除", FIF.DELETE, tk.color("bad")) if key == "delete"
-                               else ("复制", FIF.COPY, tk.color("text")))
-            r = r.translated(self.panel_width() - x, dy)
-            bg = QColor(ink)
-            bg.setAlpha(64 if self._down == key else 46 if self._hot == key else 28)
-            p.setPen(Qt.NoPen)
-            p.setBrush(bg)
-            p.drawRoundedRect(r, 5, 5)
-            c = r.center()
-            icon.render(p, QRectF(c.x() - 8, c.y() - 19, 16, 16), color=ink)
-            p.setFont(tk.font(tk.F_CAPTION, base=self.font()))
-            p.setPen(ink)
-            p.drawText(QRectF(r.x(), c.y() + 2, r.width(), 18), Qt.AlignCenter, text)
-        p.restore()
-
-
 class RingGauge(QWidget):
     """圆环电量：中间显示百分比，充电时画闪电。接口兼容 ProgressBar 的 setValue / setCustomBarColor。"""
 
@@ -9167,7 +8790,7 @@ class HistoryRow(QWidget):
         self.setToolTip("\n".join(t for t in (when, exe, f"切换到「{scene}」", "、".join(i[0] for i in items), rate_txt,
                                               "点击打开这个场景") if t))
         lay = QHBoxLayout(self)
-        lay.setContentsMargins(tk.S4, 0, tk.S4, 0)
+        lay.setContentsMargins(10, 0, 10, 0)
         lay.setSpacing(tk.S3)
         clock = caption(when[:5], self)
         clock.setFont(tk.numeric_font(tk.F_CAPTION, base=clock.font()))
@@ -9287,7 +8910,7 @@ class HistoryRow(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
         p.setPen(Qt.NoPen)
-        r = QRectF(self.rect()).adjusted(tk.S1 + 2, 3, -tk.S1 - 2, -3)
+        r = QRectF(self.rect()).adjusted(0, 3, 0, -3)
         if tint > 0:
             p.setOpacity(tint)
             p.setBrush(tk.color("accent_bg"))
@@ -9313,7 +8936,7 @@ class HistoryList(QFrame):
         self.lay.setContentsMargins(0, 4, 0, 4)
         self.lay.setSpacing(0)
         self.empty = caption("还没有切换记录 · 换前台程序时记在这里", self)
-        self.empty.setContentsMargins(18, 14, 18, 14)
+        self.empty.setContentsMargins(10, 14, 10, 14)
         self.empty.setMinimumWidth(tk.S1)
         self.empty.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)  # 窄窗口时截断，不撑宽卡片
         self.lay.addWidget(self.empty)
@@ -9345,7 +8968,7 @@ class HistoryList(QFrame):
         self.lay.insertWidget(0, row)
         self.rows.insert(0, row)
         while len(self.rows) > self.MAX:
-            self.rows.pop().deleteLater()
+            discard(self.rows.pop())
         if len(self.rows) > 1:  # 不是第一条：新行从顶上长出来、其他行往下让，淡黄底褪掉
             row.grow_in()
         if first:
@@ -9364,11 +8987,11 @@ class HistoryList(QFrame):
     def paintEvent(self, e) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        paint_panel(p, QRectF(self.rect()))
-        p.setPen(QPen(tk.color("hair"), 1))
+        paint_rule(p, QRectF(self.rect()).adjusted(10, 0, -10, 0))
+        p.setPen(QPen(tk.color("full_line"), 1))
         for r in self.rows[:-1]:  # 行之间的分隔线
             y = r.geometry().bottom() + 1
-            p.drawLine(QPoint(tk.S4, y), QPoint(self.width() - tk.S4, y))
+            p.drawLine(QPoint(10, y), QPoint(self.width() - 10, y))
         if not self.rows:
             return
         # 还没用到的行：很淡的分隔线（看得出是留给以后的位置，又不抢眼）
@@ -9378,7 +9001,7 @@ class HistoryList(QFrame):
             y = m.top() + k * self.ROW_H
             if y >= self.height() - m.bottom():
                 break
-            p.drawLine(QPoint(tk.S4, y), QPoint(self.width() - tk.S4, y))
+            p.drawLine(QPoint(10, y), QPoint(self.width() - 10, y))
 
 
 class StateDot(QWidget):
@@ -9406,29 +9029,6 @@ class VLine(QWidget):
 
     def paintEvent(self, e) -> None:
         QPainter(self).fillRect(self.rect().adjusted(0, 6, 0, -6), tk.color("stroke"))
-
-
-class Chip(QWidget):
-    """「本场景改了」里的一项：圆角小标签。"""
-
-    def __init__(self, text: str, parent=None) -> None:
-        super().__init__(parent)
-        self.text = text
-        f = tk.font(tk.F_CAPTION, base=self.font())
-        self.setFont(f)
-        fm = QFontMetricsF(f)
-        self.setFixedSize(int(fm.horizontalAdvance(text)) + 22, 26)
-        self.setToolTip(text)
-
-    def paintEvent(self, e) -> None:
-        p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        p.setPen(QPen(tk.color("stroke"), 1))
-        p.setBrush(tk.color("card2"))
-        p.drawRoundedRect(r, r.height() / 2, r.height() / 2)
-        p.setPen(tk.color("text"))
-        p.drawText(self.rect(), Qt.AlignCenter, self.text)
 
 
 PAD_NAMES: list[str] = []  # 飞智手柄的板载配置名（手柄详情读到时更新），场景标签 / 描述用
@@ -9527,118 +9127,41 @@ def describe_settings(st: dict, kb_names: list[str], rk_names: list[str], *,
 
 
 class StatusCard(QFrame):
-    """概览第一层（2026-12-01「产品展台」效果图）：左边当前场景（细体大字）和为什么是它，
-    右边各设备「现在是什么状态」（轮询率、降噪、键盘配置、输入法……，不写从什么改成什么），最右切换方式。
-    旧代码用到的 rate / ladder / marks / chips 都还在：rate 是第一格的值，ladder / marks / 标签行不再显示。"""
+    """概览标题下面的一行「现在是什么状态」：轮询率、降噪、键盘配置、输入法……（不写从什么改成什么）。
+    场景名是页面的大标题、为什么是它写在第二行、「切换方式」在第二行右边——都由 HomePage 放到标题区。
+    scene 不显示，只记现在的场景名；rate 是第一格的值。"""
+    MIN_COL = 168   # 一格至少这么宽，放不下换行
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Maximum)
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(24, 20, 24, 20)
-        outer.setSpacing(0)
-        lay = QHBoxLayout()
-        lay.setSpacing(24)
-        outer.addLayout(lay)
-
-        left = QVBoxLayout()
-        left.setSpacing(2)
         self.state_row = BadgeRow(self)
-        self.state_row.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
         self.state_row.setMinimumHeight(20)
         self.dot = StateDot(self)
-        self.dot.hide()
         self.state = caption("", self)
-        self.state.hide()
-        left.addWidget(self.state_row)
-        srow = QHBoxLayout()
-        srow.setSpacing(10)
-        self.app_icon = AppIconWidget(None, 32, self)
-        srow.addWidget(self.app_icon, 0, Qt.AlignVCenter)
-        self.scene = SwapLabel("—", self)  # 换场景：旧名往上淡出、新名升上来
-        self.scene.setFont(tk.display_font(tk.F_DISPLAY, self.font()))
-        srow.addWidget(self.scene, 1)
-        left.addLayout(srow)
+        self.app_icon = AppIconWidget(None, 20, self)
+        self.scene = SwapLabel("—", self)
         self.reason = caption("", self)
-        left.addWidget(self.reason)
-        lay.addLayout(left, 0)
-        self.left_w = 240
-        self.left = left
-
-        lay.addWidget(VLine(self))
-        # 现在的状态：每格「说明 / 值」，3 列，放不下换行
-        self.now_grid = QGridLayout()
-        self.now_grid.setHorizontalSpacing(24)
-        self.now_grid.setVerticalSpacing(14)
-        self.now_grid.setContentsMargins(0, 2, 0, 0)
-        lay.addLayout(self.now_grid, 1)
-        self.rate = SwapLabel("—", self)
-        self.rate.setFont(tk.numeric_font(tk.F_BODY, base=self.font()))
-        self._cells: list[tuple] = []
-        self.ladder = RateLadder(self)  # 旧接口：不再显示
-        self.ladder.hide()
-        self.marks: list[CaptionLabel] = []
-        for r in RATES:
-            m = caption(rate_label(r), self)
-            m.hide()
-            self.marks.append(m)
-
-        self.right_line = VLine(self)
-        lay.addWidget(self.right_line)
-        right = QVBoxLayout()
-        right.setSpacing(6)
-        self.mode_cap = caption("切换方式", self)
-        right.addWidget(self.mode_cap)
         self.mode = ComboBox(self)
         self.mode.setMinimumWidth(170)
-        right.addWidget(self.mode)
-        right.addStretch()
-        lay.addLayout(right, 0)
-        self.right = right
-        self._compact = False
-
-        # 旧接口：「本场景改了」标签行（概览不再显示，改成上面的「现在的状态」）
-        self.chips_box = QWidget(self)
-        self.flow_host = QWidget(self.chips_box)
-        self.flow = FlowLayout(self.flow_host, needAni=False)
-        self.keep_hint = caption("", self.chips_box)
-        self.chips_box.hide()
-        self._flash = Tween(self, 0.0, tk.T_SETTLE, QEasingCurve(QEasingCurve.InQuad))  # 切了场景：整块亮一下再褪掉
+        self.mode.setToolTip("切换方式")
+        self.mode.setAccessibleName("切换方式")
+        self.ladder = RateLadder(self)  # 旧接口：不再显示
+        for w in (self.dot, self.state, self.scene, self.ladder):
+            w.hide()
+        self.now_grid = QGridLayout(self)
+        self.now_grid.setContentsMargins(0, 14, 0, 6)
+        self.now_grid.setHorizontalSpacing(tk.S6)
+        self.now_grid.setVerticalSpacing(2)
+        self.rate = SwapLabel("—", self)
+        self.rate.setFont(wall_font(tk.F_SUBTITLE, self.font(), True))
+        self._cells: list[tuple] = []
+        self._cols = 0
+        self._flash = Tween(self, 0.0, tk.T_SETTLE, QEasingCurve(QEasingCurve.InQuad))  # 切了场景：这一行亮一下再褪掉
         self.set_now([])
 
     def flash(self) -> None:
         self._flash.to(0.0, start=1.0)
-
-    COMPACT_BELOW = 820  # 卡片窄于这个：「切换方式」挪到左栏场景名下面，不占第三栏
-
-    def _set_compact(self, compact: bool) -> None:
-        self._compact = compact
-        src = self.right if compact else self.left
-        for wd in (self.mode_cap, self.mode):
-            src.removeWidget(wd)
-        if compact:
-            self.left.addSpacing(tk.S3)
-            self.left.addWidget(self.mode_cap)
-            self.left.addWidget(self.mode)
-        else:
-            sp = self.left.itemAt(self.left.count() - 1)
-            if sp is not None and sp.spacerItem() is not None:
-                self.left.removeItem(sp)
-            self.right.insertWidget(0, self.mode_cap)
-            self.right.insertWidget(1, self.mode)
-        self.right_line.setVisible(not compact)
-
-    def minimumSizeHint(self) -> QSize:
-        hint = super().minimumSizeHint()
-        if not self._compact:  # 窄了会把第三栏挪走：按挪走后的宽度报，不然父布局永远不给窄
-            hint.setWidth(hint.width() - self.mode.minimumSizeHint().width() - 2 * 24 - 1)
-        return hint
-
-    def resizeEvent(self, e) -> None:
-        compact = self.width() < self.COMPACT_BELOW
-        if compact != self._compact:
-            self._set_compact(compact)
-        super().resizeEvent(e)
 
     def set_now(self, items: list[tuple]) -> None:
         """items = [(说明, 值, 提示)]；第一格固定是鼠标轮询率（值是 self.rate）。"""
@@ -9647,33 +9170,51 @@ class StatusCard(QFrame):
         before = {c[0]: c[1] for c in getattr(self, "_now_items", []) if isinstance(c[1], str)}
         self._now_items = list(items)
         for lbl, val in self._cells:
-            self.now_grid.removeWidget(lbl)
-            lbl.deleteLater()
+            discard(lbl)
             if val is not self.rate:
-                self.now_grid.removeWidget(val)
-                val.deleteLater()
-        self.now_grid.removeWidget(self.rate)
+                discard(val)
         self._cells = []
-        cells = [("鼠标轮询率", self.rate, "")] + list(items)
-        cols = 3
-        for i, (cap_text, value, tip) in enumerate(cells):
+        for cap_text, value, tip in [("鼠标轮询率", self.rate, "")] + list(items):
             cap = caption(cap_text, self)
             if isinstance(value, str):
                 v = SwapLabel(value, self)  # 这一格的值变了：从旧值换过来
-                v.setFont(tk.font(tk.F_BODY, base=self.font()))
+                v.setFont(wall_font(tk.F_SUBTITLE, self.font(), True))
                 v.swap_from(before.get(cap_text, ""))
             else:
                 v = value
             if tip:
                 v.setToolTip(tip)
-            box_r, box_c = divmod(i, cols)
-            self.now_grid.addWidget(cap, box_r * 2, box_c)
-            self.now_grid.addWidget(v, box_r * 2 + 1, box_c)
             self._cells.append((cap, v))
-        for c in range(cols):
-            self.now_grid.setColumnStretch(c, 1)
-        self.now_grid.setRowMinimumHeight(1, 20)
+            cap.show()
+            v.show()
+        self._cols = 0
+        self._arrange()
         self.updateGeometry()
+
+    def _arrange(self) -> None:
+        n = len(self._cells)
+        fit = max(2, min(n, (self.width() + tk.S6) // (self.MIN_COL + tk.S6)))
+        cols = -(-n // -(-n // fit))
+        if cols == self._cols:
+            return
+        self._cols = cols
+        while self.now_grid.count():
+            self.now_grid.takeAt(0)
+        for i, (cap, v) in enumerate(self._cells):
+            r, c = divmod(i, cols)
+            self.now_grid.addWidget(v, r * 3, c)
+            self.now_grid.addWidget(cap, r * 3 + 1, c)
+        for r in range(1, 12, 3):
+            self.now_grid.setRowMinimumHeight(r + 1, 8 if r < 3 * (-(-n // cols) - 1) else 0)
+        for c in range(8):
+            self.now_grid.setColumnStretch(c, 1 if c < cols else 0)
+
+    def minimumSizeHint(self) -> QSize:
+        return QSize(2 * self.MIN_COL + tk.S6, super().minimumSizeHint().height())
+
+    def resizeEvent(self, e) -> None:
+        self._arrange()
+        super().resizeEvent(e)
 
     def set_rate_mark(self, rate: int | None) -> None:
         pass  # 档位刻度不再显示（旧接口）
@@ -9683,21 +9224,10 @@ class StatusCard(QFrame):
 
     def paintEvent(self, e) -> None:
         p = QPainter(self)
-        p.setRenderHint(QPainter.Antialiasing)
-        r = QRectF(self.rect())
-        g = QLinearGradient(r.topLeft(), r.bottomRight())
-        g.setColorAt(0, tk.color("card"))
-        g.setColorAt(1, tk.color("card2"))
-        p.setPen(QPen(tk.color("panel_edge"), 1))
-        p.setBrush(g)
-        p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), tk.R_PANEL, tk.R_PANEL)
-        k = self._flash.value
-        if k > 0:  # 刚切了场景：淡黄底 + 品牌黄细边，1 秒褪掉
-            p.setOpacity(k)
-            p.setPen(QPen(QColor(tk.BRAND), 1.5))
-            p.setBrush(tk.color("accent_bg"))
-            p.drawRoundedRect(r.adjusted(0.75, 0.75, -0.75, -0.75), tk.R_PANEL, tk.R_PANEL)
-            p.setOpacity(1.0)
+        paint_rule(p, QRectF(self.rect()))
+        if self._flash.value > 0:  # 刚切了场景：细线变成品牌黄，1 秒褪回去
+            p.setOpacity(self._flash.value)
+            p.fillRect(QRectF(0, 0, self.width(), 2), QColor(tk.BRAND))
 
 
 def section(text: str, parent) -> StrongBodyLabel:
@@ -9744,7 +9274,7 @@ class TileGrid(QWidget):
         self.cols = self._fit_cols()
         keys = [s["key"] for s in specs]
         for k in [k for k in self.tiles if k not in keys]:
-            self.tiles.pop(k).deleteLater()
+            discard(self.tiles.pop(k))
         while self.grid.count():
             self.grid.takeAt(0)
         for i, s in enumerate(specs):
@@ -9762,20 +9292,17 @@ class TileGrid(QWidget):
 
 
 class DeviceStrip(QWidget):
-    """设备页顶部的切换条（2026-12-01 效果图）：一排小标签（小图 · 名字 / 一个数），选中的铺底 + 黄线。
-    接口和 TileGrid 一样（tiles / set_specs / opened）。放不下时换行。"""
+    """设备页上面的一排设备，和场景页的竖条同一套：灰底一块一台，选中的是面板色、往下和面板连成一体，换设备时滑过去。
+    接口和 TileGrid 一样（tiles / set_specs / opened）。总是占满一行：宽了平分，窄了没选中的只留产品图。"""
     opened = Signal(str)
+    TILE_H, GAP = 56, 6
 
     def __init__(self, cols: int = 0, parent=None) -> None:
         super().__init__(parent)
-        self.flow = FlowLayout(self, needAni=False)
-        self.flow.setContentsMargins(5, 5, 5, 5)
-        self.flow.setHorizontalSpacing(4)
-        self.flow.setVerticalSpacing(4)
         self.tiles: dict[str, DeviceTile] = {}
         self.specs: list[dict] = []
         self._from: QRectF | None = None
-        self._tw = Tween(self, 1.0, tk.T_PAGE, tk.ease_move())  # 换设备：选中块从旧标签滑到新标签
+        self._tw = Tween(self, 1.0, tk.T_PAGE)  # 换设备：选中块从旧的一块滑到新的一块
 
     def sel_rect(self) -> QRectF | None:
         t = next((t for t in self.tiles.values() if t.selected and t.isVisible()), None)
@@ -9787,63 +9314,60 @@ class DeviceStrip(QWidget):
         self._from = QRectF(rect)
         self._tw.to(1.0, start=0.0)
 
-    @staticmethod
-    def paint_pill(p: QPainter, r: QRectF) -> None:
-        """选中的标签：铺卡片底 + 底下一道黄线。"""
-        p.setPen(QPen(tk.color("panel_edge"), 1))
-        p.setBrush(tk.color("card"))
-        p.drawRoundedRect(r, 9, 9)
-        p.setPen(Qt.NoPen)
-        p.setBrush(QColor(tk.BRAND))
-        p.drawRoundedRect(QRectF(r.left() + 14, r.bottom() - 3, r.width() - 28, 2), 1, 1)
-
     def set_specs(self, specs: list[dict]) -> None:
         self.specs = specs
         keys = [s["key"] for s in specs]
         for k in [k for k in self.tiles if k not in keys]:
-            t = self.tiles.pop(k)
-            self.flow.removeWidget(t)
-            t.deleteLater()
-        order_changed = list(self.tiles) != [k for k in keys if k in self.tiles]
+            discard(self.tiles.pop(k))
         for s in specs:
             t = self.tiles.get(s["key"])
             if t is None:
                 t = DeviceTile(s["kind"], s["stem"], self, compact=True)
                 t.clicked.connect(lambda k=s["key"]: self.opened.emit(k))
                 self.tiles[s["key"]] = t
-                order_changed = True
+                t.show()
             elif t.art is not None:
                 t.art.set_stem(s["kind"], s["stem"])
             t.set_spec(s)
-        if order_changed:
-            self.flow.removeAllWidgets()  # 只拿出来重排；takeAllWidgets 会把控件删掉
-            for k in keys:
-                self.flow.addWidget(self.tiles[k])
-        self.flow.invalidate()
-        self.updateGeometry()
+        self.tiles = {k: self.tiles[k] for k in keys}
+        self._place()
 
-    def sizeHint(self):
-        return QSize(super().sizeHint().width(), self.flow.heightForWidth(max(1, self.width())))
+    def _place(self) -> None:
+        tiles = list(self.tiles.values())
+        if not tiles:
+            return
+        room = self.width() - self.GAP * (len(tiles) - 1)
+        need = [t.nat_w for t in tiles]
+        brief = sum(need) > room  # 放不下：没选中的只留图
+        if brief:
+            need = [t.nat_w if t.selected else 44 for t in tiles]
+        extra = (room - sum(need)) / len(tiles)
+        x = 0.0
+        for t, w in zip(tiles, need):
+            a, x = x, x + w + extra + self.GAP
+            t.setGeometry(round(a), 0, round(x - self.GAP) - round(a), self.TILE_H)
+            t.set_brief(brief and not t.selected)
+        self.update()
 
-    def hasHeightForWidth(self) -> bool:
-        return True
-
-    def heightForWidth(self, w: int) -> int:
-        return self.flow.heightForWidth(w)
+    def resizeEvent(self, e) -> None:
+        self._place()
 
     def paintEvent(self, e) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        paint_panel(p, QRectF(self.rect()), radius=tk.R_PANEL, fill=tk.color("card2"))
-        cur = self.sel_rect()
-        if cur is None:
+        p.setPen(Qt.NoPen)
+        p.setBrush(tk.color("strip_2"))
+        to = self.sel_rect()
+        moving = self._from is not None and self._tw.value < 1
+        for t in self.tiles.values():
+            if not t.selected or moving:
+                p.drawRoundedRect(QRectF(t.geometry()), tk.R_WALL, tk.R_WALL)
+        if to is None:
             return
-        k = self._tw.value
-        if k < 1.0 and self._from is not None:
-            a = self._from
-            cur = QRectF(lerp(a.left(), cur.left(), k), lerp(a.top(), cur.top(), k),
-                         lerp(a.width(), cur.width(), k), lerp(a.height(), cur.height(), k))
-        DeviceStrip.paint_pill(p, cur.adjusted(0.5, 0.5, -0.5, -0.5))
+        r = lerp_rect(self._from, to, self._tw.value) if moving else to
+        p.setBrush(tk.color("full_panel"))
+        p.drawRoundedRect(r, tk.R_WALL, tk.R_WALL)
+        p.drawRect(QRectF(r.x(), r.y() + tk.R_WALL, r.width(), self.height() - tk.R_WALL))
 
 
 class CrumbLink(TitleLabel):
@@ -9871,7 +9395,7 @@ class CrumbLink(TitleLabel):
             self.clicked.emit()
 
 
-OTHER_ICONS = {"mouse": FIF.GAME, "keyboard": FIF.TILES, "audio": FIF.HEADPHONE, "gamepad": FIF.GAME, "other": FIF.IOT}
+OTHER_ICONS = {"mouse": MouseGlyph, "keyboard": FIF.TILES, "audio": FIF.HEADPHONE, "gamepad": FIF.GAME, "other": FIF.IOT}
 STATUS_BADGES = {
     "partial": ("部分支持", "ok", "能读这台设备的状态；真机验证过的设置（比如鼠标轮询率）会跟着场景切换"),
     "readonly": ("只读", "accent", "已认出这台设备，能读电量 / 轮询率；按场景切换要等真机验证后开放"),
@@ -9938,7 +9462,7 @@ class OtherDevicesCard(QWidget):
     def on_info(self, info: dict) -> None:
         self.info = info
         for r in self.rows:
-            r.deleteLater()
+            discard(r)
         self.rows = []
         if "error" in info:
             self.summary.set([("扫描失败", "bad", info["error"])])
@@ -9994,6 +9518,7 @@ class OtherDevicesCard(QWidget):
             self.rows_box.addWidget(empty)
             self.rows.append(empty)
         hidden = sum(g["category"] == "other" and g["status"] != "supported" for g in groups)
+        plain_rows(self)
         self.foot.setText(f"另有 {hidden} 个非外设 HID 设备（灯控、主板等），见诊断信息" if hidden else "")
         self.foot.setVisible(bool(hidden))
 
@@ -10005,13 +9530,13 @@ class OtherDevicesCard(QWidget):
         stem = other_image_stem(g)
         if stem is None:
             return
-        art = DeviceArt(cls.ROW_ART.get(g["category"], "keyboard"), row, stem, w=32, h=40, stage=False)
+        art = DeviceArt(cls.ROW_ART.get(g["category"], "keyboard"), row, stem, w=24, h=36, stage=False)
         if not art.has_image():
             art.deleteLater()
             return
         row.hBoxLayout.replaceWidget(row.iconLabel, art)
         row.iconLabel.hide()
-        row.hBoxLayout.setContentsMargins(8, 0, 0, 0)
+        row.hBoxLayout.setContentsMargins(16, 0, 0, 0)  # 图 24 + 间距 8 = 图标 16 + 间距 16：标题对齐
         gap = row.hBoxLayout.itemAt(1)
         if gap is not None and gap.spacerItem() is not None:
             gap.spacerItem().changeSize(8, 0)
@@ -10743,7 +10268,7 @@ class AdaptDialog(MessageBoxBase):
         if not hasattr(self, "list_box"):
             return
         for r in self.rows:
-            r.deleteLater()
+            discard(r)
         while self.list_box.count():
             self.list_box.takeAt(0)
         self.rows = []
@@ -10895,7 +10420,7 @@ class AdaptDialog(MessageBoxBase):
         while self.test_box.count():
             it = self.test_box.takeAt(0)
             if it.widget():
-                it.widget().deleteLater()
+                discard(it.widget())
         plan = self._test_plan()
         res = self.verify_results.get(self.test_kind)
         self.test_src.setText((self.test_driver or {}).get("name", "") if self.test_kind == "file" else "")
@@ -12549,26 +12074,50 @@ class DevicesPage(QWidget):
 
     # ---- 详情页 ----
     def _add_detail(self, key: str, card: QWidget, title: str) -> None:
-        page = Page(f"detail-{key}", "设备", "", self)
+        page = Page(f"detail-{key}", title, "", self)
         page.setAccessibleDescription(title)
-        page.selector = DeviceStrip(0, page.view)
+        # 上面一排设备 = 横过来的竖条：选中的那块和下面的面板连成一体
+        page.selector = DeviceStrip(0, page)
         page.selector.opened.connect(self.open_detail)
-        page.vbox.addWidget(page.selector)
+        page.set_rail(page.selector)
         page.extra_mice = caption("", page.view)
         page.extra_mice.setWordWrap(True)
         page.extra_mice.hide()
         page.vbox.addWidget(page.extra_mice)
-        page.vbox.addSpacing(tk.S4)
         card.setParent(page.view)
         page.vbox.addWidget(card)
-        page.vbox.addStretch()
+        page.vbox.addStretch(1)  # 带权重：窗口高时空白都在最下面，不会把头图撑高
+        self._lift_head(page, card)
+        plain_rows(page.view)
         self.details[key] = page
         self.stack.addWidget(page)
+
+    @staticmethod
+    def _lift_head(page: "Page", card: QWidget) -> None:
+        """详情里原来的名字、品牌、改名按钮搬到页面标题区：名字是大标题，品牌写第二行。"""
+        hero = getattr(card, "hero_panel", None)
+        if hero is not None:
+            brow = hero.info.itemAt(0).widget()
+            page.sub.setText(brow.text())
+            page.back.right, page.back.brand = 220, lambda: hero.brand
+            brow.hide()
+            if hasattr(card, "eyebrow"):
+                card.eyebrow = page.sub
+        name = card.findChild(SubtitleLabel)
+        if name is not None:
+            name.hide()
+        if hasattr(card, "rename_btn"):
+            page.title_row.insertWidget(1, card.rename_btn)
+        if isinstance(card, OtherDevicesCard):  # 没有品牌行：几台、刷新、复制放在第二行
+            page.title_row.insertWidget(0, card.summary)
+            page.title_row.addWidget(card.refresh_btn)
+            page.title_row.addWidget(card.copy_btn)
 
     def _set_crumb_title(self, key: str, title: str) -> None:
         page = self.details.get(key)
         if page is not None:
             page.setAccessibleDescription(title)
+            page.set_title(title)
 
     def open_detail(self, key: str) -> None:
         page = self.details.get(key) or self.details.get("headset")  # Sonar 没有单独详情：打开耳机
@@ -12578,6 +12127,7 @@ class DevicesPage(QWidget):
         prev = QApplication.focusWidget()
         old = self.stack.currentWidget()
         from_rect = old.selector.sel_rect() if hasattr(old, "selector") else None
+        shot = FadeOver.take(old.viewport()) if old is not page and hasattr(old, "selector") else None
         self.stack.setCurrentWidget(page)
         for candidate in self.details.values():
             for item_key, tile in candidate.selector.tiles.items():
@@ -12586,9 +12136,16 @@ class DevicesPage(QWidget):
         # 看着像选中了两个。焦点原来在瓦片上时，交给新页里选中的那一个。
         if old is not page and from_rect is not None:  # 每页一排标签、位置一样：新页的选中块从旧位置滑过来
             page.selector.slide_from(from_rect)
+            order = list(page.selector.tiles)
+            keys = [next((k for k, p in self.details.items() if p is x), "") for x in (old, page)]
+            turn = (order.index(keys[1]) > order.index(keys[0])) * 2 - 1 if all(k in order for k in keys) else 0
+            page.back.old, page.back.turn = old.back.name, turn  # 大标题也从旧名字滑过来
+            page.back.flow.to(1.0, start=0.0)
             win = self.window()
             if hasattr(win, "reveal_page") and self.isVisible():
-                win.reveal_page(page)  # 换设备：详情里的卡片依次飞入
+                win.reveal_page(page, delay=tk.T_FAST)  # 换设备：旧的先淡掉一拍，详情里的各块再依次飞入
+            if shot is not None:
+                FadeOver(page.viewport(), shot, quick=True)
         if isinstance(prev, DeviceTile):
             target = page.selector.tiles.get(self._selected_key)
             if target is not None:
@@ -12627,6 +12184,9 @@ class DevicesPage(QWidget):
             for k in [k for k in self.mouse_cards if k is not None]:
                 self._drop_card(k)
             self._mouse_card(None).on_info(info)
+            self.other_text = ""
+            self.other_mice.setText("")
+            self.other_mice.hide()
             self.changed.emit()
             return
         if None in self.mouse_cards:
@@ -12756,7 +12316,7 @@ class DevicesPage(QWidget):
                     "extra": f"备用 {spare}%" if spare is not None else "",
                     "short": "Arctis", "big": str(pct) if pct is not None else "—", "unit": "%" if pct is not None else "",
                     "bar": pct / 100 if pct is not None else None,
-                    "sub": (NOISE_NAMES.get(h.get("noise_mode"), "—") + (f" · 备用电池 {spare}%" if spare is not None else ""))
+                    "sub": (f"备用电池 {spare}%" if spare is not None else NOISE_NAMES.get(h.get("noise_mode"), "—"))
                     if h_on else hs,
                     "chip": f"{pct}%" if pct is not None else hs, "off": not h_on})
         # GG Sonar 是软件不是设备：不放进设备列表，状态显示在概览状态卡的徽章里
@@ -12854,359 +12414,15 @@ class DevicesPage(QWidget):
         self.grid.set_specs(specs)
         current = self.stack.currentWidget()
         selected = getattr(self, "_selected_key", None)
-        for page in self.details.values():
+        for owner, page in self.details.items():
             page.selector.set_specs(specs)
-            page.extra_mice.setText(self.other_text)
-            page.extra_mice.setVisible(bool(self.other_text))
+            extra = self.other_text if owner.startswith("mouse:") else ""  # 说的是鼠标，别的设备页不放
+            page.extra_mice.setText(extra)
+            page.extra_mice.setVisible(bool(extra))
             for key, tile in page.selector.tiles.items():
                 tile.set_selected(key == selected)
         if current is self.list_page:
             self.show_list()
-
-
-class NavHeader(NavigationWidget):
-    """导航顶部（Win11「设置」放账户的位置）：正在用的鼠标 + 当前场景。点击回到概览。"""
-
-    def __init__(self, parent=None) -> None:
-        super().__init__(isSelectable=False, parent=parent)
-        self.title, self.sub = APP_NAME, ""
-        self.art = DeviceArt("mouse", self, "mouse", w=36, h=44, stage=False)
-        self.art.on_dark = True  # 导航栏是墨黑底：浅色主题下也打柔光，黑色鼠标才看得清
-        self.art.setAttribute(Qt.WA_TransparentForMouseEvents)
-        self._layout(True)
-
-    def _layout(self, compact: bool) -> None:
-        if compact:
-            self.setFixedSize(40, 52)
-            self.art.setFixedSize(36, 44)
-            self.art.move(2, 4)
-        else:
-            self.setFixedSize(self.EXPAND_WIDTH, 64)
-            self.art.setFixedSize(40, 48)
-            self.art.move(tk.S2, tk.S2)
-
-    def setCompacted(self, isCompacted: bool) -> None:
-        self.isCompacted = isCompacted
-        self._layout(isCompacted)
-        self.update()
-
-    def set_info(self, kind_stem: tuple[str, str] | None, title: str, sub: str) -> None:
-        if kind_stem:
-            self.art.set_stem(*kind_stem)
-        self.title, self.sub = title, sub
-        self.setToolTip(f"{title}\n{sub}" if sub else title)
-        self.update()
-
-    def paintEvent(self, e) -> None:
-        p = QPainter(self)
-        p.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing)
-        if self.isEnter:
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(255, 255, 255, 12))
-            p.drawRoundedRect(self.rect(), 5, 5)
-        if self.isCompacted:
-            return
-        x, w = 60, self.width() - 68
-        if self.title == APP_NAME:  # 第一行是 Presto 字标（墨黑底：浅字 + 品牌黄速度线）
-            paint_wordmark(p, x, 20, 13, QColor("#F1F0EC"), QColor(tk.BRAND))
-        else:
-            f = self.font()
-            f.setPixelSize(tk.F_BODY)
-            f.setWeight(QFont.DemiBold)
-            p.setFont(f)
-            p.setPen(QColor("#F1F0EC"))  # 导航栏是墨黑底
-            draw_text_gray(p, QRectF(x, 10, w, 20), Qt.AlignLeft | Qt.AlignVCenter,
-                           p.fontMetrics().elidedText(self.title, Qt.ElideRight, w))
-        f = self.font()
-        f.setPixelSize(tk.F_CAPTION)
-        f.setWeight(QFont.Normal)
-        p.setFont(f)
-        p.setPen(tk.color("nav_text2"))
-        draw_text_gray(p, QRectF(x, 32, w, 18), Qt.AlignLeft | Qt.AlignVCenter,
-                   p.fontMetrics().elidedText(self.sub, Qt.ElideRight, w))
-
-
-class NavDock(NavigationWidget):
-    """导航栏底部的状态坞（2026-12-01 用户从效果图选的 B）：
-    快捷控制卡（自动切换 / 固定当前场景 / 耳机降噪三档）+ 电量卡（鼠标、耳机电量条，键盘一行），在「设置」上面。
-    导航栏浅色 / 深色都是墨黑底，所以颜色固定用深色这一套。整块自己画、自己判断点击（和托盘菜单做同样的事）。
-    窄窗口导航收成图标栏时整块隐藏。"""
-    CARD, CARD_EDGE, TRACK = QColor("#1B1C21"), QColor("#26272D"), QColor("#2A2B31")
-    TEXT, TEXT2, TEXT3 = QColor("#DAD8D2"), QColor("#9C9A93"), QColor("#77756F")
-    LOW = QColor("#FF99A4")
-    ROW_H, SEG_H, PAD = 36, 28, 12
-
-    toggle_run = Signal()
-    toggle_pin = Signal()
-    pick_noise = Signal(str)
-    open_battery = Signal()
-
-    def __init__(self, parent=None) -> None:
-        super().__init__(isSelectable=False, parent=parent)
-        self.st: dict = {"running": True, "pinned": False, "can_pin": True, "noise": None, "headset": False,
-                         "has_noise": True, "rows": [], "keys": ""}
-        self.hits: list[tuple[QRectF, str]] = []
-        self.hover = ""
-        self.setMouseTracking(True)
-        self._compact = False
-        # 动效：开关拨动、降噪选中块滑到新档、电量条长度
-        self.tw_run = Tween(self, 1.0)
-        self.tw_pin = Tween(self, 0.0)
-        self.tw_noise = Tween(self, -1.0, tk.T_PAGE, tk.ease_move())
-        self.tw_bars: dict[str, Tween] = {}
-        self._relayout()
-
-    # ---- 尺寸 ----
-    def _battery_h(self) -> int:
-        rows = self.st["rows"]
-        if not rows and not self.st["keys"]:
-            return 0
-        # 每台无线设备 30 高 + 10 间距；键盘一行 18；上下各留 10
-        return 10 + len(rows) * 40 + (18 if self.st["keys"] else -10) + 10
-
-    def _controls_h(self) -> int:
-        return 4 + self.ROW_H * 2 + (22 + self.SEG_H if self.st.get("has_noise", True) else 0) + self.PAD
-
-    def _relayout(self) -> None:
-        if self._compact:
-            self.setFixedSize(40, 0)
-            return
-        bh = self._battery_h()
-        self.setFixedSize(self.EXPAND_WIDTH, self._controls_h() + (8 + bh if bh else 0) + 10)
-
-    def setCompacted(self, isCompacted: bool) -> None:
-        self.isCompacted = isCompacted
-        self._compact = isCompacted
-        self._relayout()
-        self.update()
-
-    def set_state(self, st: dict) -> None:
-        old_h = (self._battery_h(), self._controls_h())
-        self.st = {**self.st, **st}
-        if (self._battery_h(), self._controls_h()) != old_h:
-            self._relayout()
-        self.tw_run.to(1.0 if self.st["running"] else 0.0)
-        self.tw_pin.to(1.0 if self.st["pinned"] else 0.0)
-        modes = ("off", "transparency", "anc")
-        idx = float(modes.index(self.st["noise"])) if self.st["headset"] and self.st["noise"] in modes else -1.0
-        if idx < 0 or self.tw_noise.target < 0:
-            self.tw_noise.jump(idx)  # 从「没有档」出现 / 消失：不从别处滑过来
-        else:
-            self.tw_noise.to(idx)
-        for r in self.st["rows"]:
-            pct = float(max(0, min(100, r["pct"])))
-            tw = self.tw_bars.get(r["name"])
-            if tw is None:
-                self.tw_bars[r["name"]] = Tween(self, pct, tk.T_ENTER)
-            else:
-                tw.to(pct)
-        self.update()
-
-    # ---- 画 ----
-    def _card(self, p: QPainter, r: QRectF) -> None:
-        p.setPen(QPen(self.CARD_EDGE, 1))
-        p.setBrush(self.CARD)
-        p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), 8, 8)
-
-    def _switch(self, p: QPainter, r: QRectF, t: float, enabled: bool) -> None:
-        """开关：t = 0 关 ~ 1 开（拨动时是中间值：圆钮滑过去，黄底淡入）。"""
-        p.save()
-        base = 0.4 if not enabled else 1.0
-        rr = r.adjusted(0.5, 0.5, -0.5, -0.5)
-        if t < 1.0:
-            p.setOpacity(base * (1.0 - t))
-            p.setPen(QPen(self.TEXT3, 1))
-            p.setBrush(Qt.NoBrush)
-            p.drawRoundedRect(rr, r.height() / 2, r.height() / 2)
-        if t > 0.0:
-            p.setOpacity(base * t)
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(tk.BRAND))
-            p.drawRoundedRect(rr, r.height() / 2, r.height() / 2)
-        p.setOpacity(base)
-        d = r.height() - 6
-        x = lerp(r.left() + 3, r.right() - 3 - d, t)
-        p.setPen(Qt.NoPen)
-        p.setBrush(mix_color(self.TEXT2, QColor(tk.INK), t))
-        p.drawEllipse(QRectF(x, r.top() + 3, d, d))
-        p.restore()
-
-    def _icon(self, p: QPainter, icon, r: QRectF, color: QColor) -> None:
-        if icon == "mouse":  # 图标集里没有鼠标：画一个简单的鼠标轮廓
-            p.save()
-            p.setPen(QPen(color, 1.4))
-            p.setBrush(Qt.NoBrush)
-            body = QRectF(r.center().x() - 4.5, r.top() + 1, 9, r.height() - 2)
-            p.drawRoundedRect(body, 4.5, 4.5)
-            p.drawLine(QPointF(body.center().x(), body.top() + 2), QPointF(body.center().x(), body.top() + 5.5))
-            p.restore()
-            return
-        icon.render(p, r, color=color)
-
-    def paintEvent(self, e) -> None:
-        if self._compact:
-            return
-        p = QPainter(self)
-        p.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing)
-        st = self.st
-        self.hits = []
-        x0, w = 4.0, self.width() - 8.0
-        body = tk.font(tk.F_BODY, base=self.font())
-        cap = tk.font(tk.F_CAPTION, base=self.font())
-        # ---- 快捷控制卡 ----
-        cr = QRectF(x0, 0, w, self._controls_h())
-        self._card(p, cr)
-        ix, iw = cr.left() + 14, cr.width() - 28
-        y = cr.top() + 4
-        rows = [("run", FIF.SYNC, "自动切换", self.tw_run.value, True),
-                ("pin", FIF.PIN, "固定当前场景", self.tw_pin.value, st["can_pin"] or st["pinned"])]
-        for key, icon, label, on, enabled in rows:
-            rr = QRectF(ix - 6, y, iw + 12, self.ROW_H)
-            if self.hover == key and enabled:
-                p.setPen(Qt.NoPen)
-                p.setBrush(QColor(255, 255, 255, 10))
-                p.drawRoundedRect(rr, 5, 5)
-            p.setOpacity(1.0 if enabled else 0.45)
-            self._icon(p, icon, QRectF(ix, y + 10, 16, 16), self.TEXT)
-            p.setFont(body)
-            p.setPen(self.TEXT)
-            draw_text_gray(p, QRectF(ix + 26, y, iw - 70, self.ROW_H), Qt.AlignVCenter | Qt.AlignLeft, label)
-            p.setOpacity(1.0)
-            self._switch(p, QRectF(ix + iw - 36, y + 8, 36, 20), on, enabled)
-            if enabled:
-                self.hits.append((rr, key))
-            y += self.ROW_H
-        if st.get("has_noise", True):
-            self._paint_noise(p, ix, iw, y, cap)
-        # ---- 电量卡 ----
-        bh = self._battery_h()
-        if not bh:
-            return
-        self._paint_battery(p, x0, w, cr, bh, body, cap)
-
-    def _paint_noise(self, p: QPainter, ix: float, iw: float, y: float, cap: QFont) -> None:
-        st = self.st
-        ok = st["headset"]
-        p.setFont(cap)
-        p.setPen(self.TEXT2)
-        draw_text_gray(p, QRectF(ix, y + 4, iw, 18), Qt.AlignVCenter | Qt.AlignLeft,
-                   "耳机降噪" if ok else "耳机降噪 · 耳机未连接")
-        y += 22
-        seg = QRectF(ix, y, iw, self.SEG_H)
-        p.save()
-        if not ok:
-            p.setOpacity(0.4)
-        p.setPen(Qt.NoPen)
-        p.setBrush(self.CARD_EDGE)
-        p.drawRoundedRect(seg, 6, 6)
-        modes = [("off", "关闭"), ("transparency", "通透"), ("anc", "降噪")]
-        cw = (seg.width() - 4 - 4) / 3
-        pos = self.tw_noise.value  # 选中块的位置（换档时从旧档滑过来）
-        if ok and pos >= 0:
-            p.setBrush(QColor(tk.BRAND))
-            p.drawRoundedRect(QRectF(seg.left() + 2 + pos * (cw + 2), seg.top() + 2, cw, seg.height() - 4), 5, 5)
-        for i, (mode, label) in enumerate(modes):
-            b = QRectF(seg.left() + 2 + i * (cw + 2), seg.top() + 2, cw, seg.height() - 4)
-            cover = max(0.0, 1.0 - abs(pos - i)) if ok and pos >= 0 else 0.0  # 被选中块盖住多少
-            if cover < 0.5 and ok and self.hover == "noise:" + mode:
-                p.setBrush(QColor(255, 255, 255, 14))
-                p.drawRoundedRect(b, 5, 5)
-            p.setPen(mix_color(self.TEXT, QColor(tk.INK), cover))
-            p.setFont(cap)
-            draw_text_gray(p, b, Qt.AlignCenter, label)
-            p.setPen(Qt.NoPen)
-            if ok:
-                self.hits.append((b, "noise:" + mode))
-        p.restore()
-
-    def _paint_battery(self, p: QPainter, x0: float, w: float, cr: QRectF, bh: int, body: QFont, cap: QFont) -> None:
-        st = self.st
-        ix, iw = cr.left() + 14, cr.width() - 28
-        br = QRectF(x0, cr.bottom() + 8, w, bh)
-        if self.hover == "battery":
-            p.setPen(QPen(QColor(255, 255, 255, 40), 1))
-            p.setBrush(self.CARD)
-            p.drawRoundedRect(br.adjusted(0.5, 0.5, -0.5, -0.5), 8, 8)
-        else:
-            self._card(p, br)
-        self.hits.append((br, "battery"))
-        y = br.top() + 10
-        fm = QFontMetricsF(cap)
-        for r in st["rows"]:
-            low = r.get("low")
-            col = self.LOW if low else self.TEXT
-            self._icon(p, r["icon"], QRectF(ix, y + 7, 16, 16), self.LOW if low else self.TEXT)
-            tx, tw = ix + 26, iw - 26
-            pct = f"{r['pct']}%"
-            p.setFont(cap)
-            pw = fm.horizontalAdvance(pct)
-            p.setPen(col)
-            draw_text_gray(p, QRectF(tx + tw - pw, y, pw, 16), Qt.AlignVCenter | Qt.AlignRight, pct)
-            p.setPen(self.TEXT)
-            name = r["name"]
-            nw = fm.horizontalAdvance(name)
-            draw_text_gray(p, QRectF(tx, y, nw + 1, 16), Qt.AlignVCenter | Qt.AlignLeft, name)
-            if r.get("extra"):
-                p.setPen(self.TEXT3)
-                room = tw - pw - nw - 10
-                draw_text_gray(p, QRectF(tx + nw, y, max(0.0, room), 16), Qt.AlignVCenter | Qt.AlignLeft,
-                           fm.elidedText(" · " + r["extra"], Qt.ElideRight, max(0.0, room)))
-            bar = QRectF(tx, y + 21, tw, 4)
-            p.setPen(Qt.NoPen)
-            p.setBrush(self.TRACK)
-            p.drawRoundedRect(bar, 2, 2)
-            tw = self.tw_bars.get(r["name"])
-            pct = tw.value if tw is not None else max(0, min(100, r["pct"]))
-            fill = QRectF(bar.left(), bar.top(), bar.width() * pct / 100, 4)
-            p.setBrush(self.LOW if low else (tk.color("ok") if r.get("charging") else QColor(tk.BRAND)))
-            p.drawRoundedRect(fill, 2, 2)
-            y += 40
-        if st["keys"]:
-            self._icon(p, FIF.TILES, QRectF(ix, y + 1, 16, 16), self.TEXT)
-            p.setFont(cap)
-            p.setPen(self.TEXT)
-            label, conf = st["keys"]
-            lw = fm.horizontalAdvance(label)
-            draw_text_gray(p, QRectF(ix + 26, y, lw + 1, 18), Qt.AlignVCenter | Qt.AlignLeft, label)
-            p.setPen(self.TEXT2)
-            draw_text_gray(p, QRectF(ix + 26 + lw + 8, y, iw - 26 - lw - 8, 18), Qt.AlignVCenter | Qt.AlignRight,
-                       fm.elidedText(conf, Qt.ElideLeft, iw - 26 - lw - 8))
-
-    # ---- 鼠标 ----
-    def _hit(self, pos: QPointF) -> str:
-        for r, key in self.hits:
-            if r.contains(pos):
-                return key
-        return ""
-
-    def mouseMoveEvent(self, e) -> None:
-        h = self._hit(e.position())
-        if h != self.hover:
-            self.hover = h
-            self.setCursor(Qt.PointingHandCursor if h else Qt.ArrowCursor)
-            self.update()
-
-    def leaveEvent(self, e) -> None:
-        super().leaveEvent(e)
-        if self.hover:
-            self.hover = ""
-            self.update()
-
-    def mousePressEvent(self, e) -> None:
-        e.accept()
-
-    def mouseReleaseEvent(self, e) -> None:
-        if e.button() != Qt.LeftButton:
-            return
-        h = self._hit(e.position())
-        if h == "run":
-            self.toggle_run.emit()
-        elif h == "pin":
-            self.toggle_pin.emit()
-        elif h.startswith("noise:"):
-            self.pick_noise.emit(h[6:])
-        elif h == "battery":
-            self.open_battery.emit()
 
 
 class UsageHeatmap(QWidget):
@@ -13425,6 +12641,13 @@ class RingArt(QWidget):
             p.drawArc(r, 90 * 16, -int(360 * 16 * max(0.0, min(100.0, v)) / 100))
 
 
+def unnamed_mouse(key: str) -> str:
+    """没起名字、现在也没连着的鼠标：写品牌 + 编号后四位（整串编号没人认得，还会被截断）。"""
+    uid = key.removeprefix("uid-")
+    brand = {"rog": "ROG", "razer": "雷蛇"}.get(uid.split("-")[0], "Pulsar" if "-" not in uid else "")
+    return f"{brand} 鼠标 {uid[-4:].upper()}".strip()
+
+
 class BatteryDeviceCard(PlainCard):
     """「续航」页顶部的一台设备（2026-12-01 效果图）：左边圆环里放产品图，右边名称 / 大号细体电量 / 状态，
     下面一排数值（细线隔开）和徽章。点一下打开设备详情。"""
@@ -13444,7 +12667,7 @@ class BatteryDeviceCard(PlainCard):
         col.addStretch()
         self.name = FitName(self)  # 长名字（鼠标编号）省略，不把这一行三张卡撑出页面
         self.pct = SubtitleLabel("—", self)
-        self.pct.setFont(tk.display_font(tk.F_STAT_L, self.pct.font()))
+        self.pct.setFont(wall_font(tk.F_STAT, self.pct.font(), True))
         self.state = caption("", self)
         col.addWidget(self.name)
         col.addWidget(self.pct)
@@ -13456,6 +12679,7 @@ class BatteryDeviceCard(PlainCard):
         self.bar.hide()
         self.sep = QFrame(self)
         self.sep.setFixedHeight(1)
+        self.sep.hide()
         self.sep.setStyleSheet("background: transparent;")
         self.box.addWidget(self.sep)
         grid = QGridLayout()
@@ -13495,24 +12719,16 @@ class BatteryDeviceCard(PlainCard):
         if e.button() == Qt.LeftButton:
             self.clicked.emit(self.key)
 
-    def paintEvent(self, e) -> None:
-        super().paintEvent(e)
-        p = QPainter(self)
-        p.setPen(QPen(tk.color("hair"), 1))
-        y = self.sep.geometry().center().y() + 0.5
-        m = self.box.contentsMargins()
-        p.drawLine(QPointF(m.left(), y), QPointF(self.width() - m.right(), y))
-
 
 class BatteryPage(Page):
     """「续航」页：所有带电池的设备放一起——每台的电量和这次的用量、每日使用时长、以往续航对比。只读电量推算。"""
 
     def __init__(self, win, parent=None) -> None:
-        super().__init__("batteryPage", "续航", "", parent)
+        super().__init__("batteryPage", "续航", "只读电量推算 · 记录存在本机", parent)
         self.win = win
-        self.title_row.insertWidget(1, caption("只读电量推算 · 记录存在本机", self.view), 0, Qt.AlignBottom)
         self.cards_box = QGridLayout()
-        self.cards_box.setSpacing(tk.S2)
+        self.cards_box.setHorizontalSpacing(tk.S8)
+        self.cards_box.setVerticalSpacing(tk.S2)
         self.vbox.addLayout(self.cards_box)
         self.cards: dict[str, BatteryDeviceCard] = {}
         self._cols = 3  # 窗口窄时 2 列（resizeEvent），不把页面撑宽
@@ -13580,8 +12796,8 @@ class BatteryPage(Page):
                 keys.append(k)
         for k in keys:
             card = dev.mouse_cards.get(k)
-            name = names.get(k) or (f"{card.brand} {card.model_text}" if card else f"鼠标 {k[4:]}")
-            short = names.get(k) or (card.model_text if card else f"鼠标 {k[4:]}")
+            name = names.get(k) or (f"{card.brand} {card.model_text}" if card else unnamed_mouse(k))
+            short = names.get(k) or (card.model_text if card else unnamed_mouse(k))
             out.append({"key": k, "kind": "mouse", "stem": f"mouse_{k}", "name": name, "short": short,
                         "rt": rt, "card": card})
         h = dev.headset_card
@@ -13615,13 +12831,14 @@ class BatteryPage(Page):
         keys = [e["key"] for e in ents]
         if keys != list(self.cards):
             for c in self.cards.values():
-                c.deleteLater()
+                discard(c)
             self.cards = {}
             for e in ents:
                 c = BatteryDeviceCard(e["key"], e["kind"], e["stem"], self.view)
                 c.clicked.connect(self._open)
                 self.cards[e["key"]] = c
             self._place_cards()
+            self._fit_cols()
         for e in ents:
             self.cards[e["key"]].set(*self._card_values(e))
 
@@ -13632,12 +12849,16 @@ class BatteryPage(Page):
             self.cards_box.removeWidget(c)
         for i, c in enumerate(self.cards.values()):
             self.cards_box.addWidget(c, i // self._cols, i % self._cols)
-        for col in range(3):
+        for col in range(4):
             self.cards_box.setColumnStretch(col, 1 if col < self._cols else 0)
 
     def resizeEvent(self, e) -> None:
         super().resizeEvent(e)
-        cols = 3 if self.viewport().width() >= self.COLS_WIDE else 2
+        self._fit_cols()
+
+    def _fit_cols(self) -> None:
+        w = self.viewport().width()
+        cols = 2 if w < self.COLS_WIDE else 4 if len(self.cards) == 4 and w >= 1080 else 3  # 正好 4 台就排一行
         if cols != self._cols:
             self._cols = cols
             self._place_cards()
@@ -13653,7 +12874,9 @@ class BatteryPage(Page):
             b = card.battery if card else None
             st = rt.state.get(key, {})
             pct = b["percent"] if b else st.get("pct")
-            charging = bool(b and b.get("charging")) or bool(st.get("charging"))
+            # 记录里的「充电中」只在刚读到过时算数：拔掉接收器 / 关了机的鼠标不能一直写着充电中
+            charging = bool(b and b.get("charging")) or bool(
+                st.get("charging") and rt.clock() - st.get("seen", 0) < 180)
             if charging:
                 state = "充电中"
             elif card is None or not d.get("online"):
@@ -13711,7 +12934,7 @@ class BatteryPage(Page):
         week = sum(rt.day_usage(key, 7))
         if not badges and week < 1800 and rt.history.get(key):
             badges.append(("最近很少用", "neutral", "最近 7 天实际用了不到半小时"))
-        return e["name"], state, pct, charging, facts, badges
+        return e["short"], state, pct, charging, facts, badges
 
     def _fill_heat(self, ents: list[dict]) -> None:
         n = self.days_n
@@ -13830,8 +13053,8 @@ class TodayPanel(QFrame):
         p = QPainter(self)
         p.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing)
         r = QRectF(self.rect())
-        paint_panel(p, r)
-        x, w = 20.0, r.width() - 40
+        paint_rule(p, r)
+        x, w = 0.0, r.width()
         num = tk.numeric_font(tk.F_BODY, base=self.font())
         cap = tk.font(tk.F_CAPTION, base=self.font())
         p.setFont(cap)
@@ -13890,39 +13113,47 @@ class HomePage(Page):
         self.ctl = ctl
         self.devices = devices
 
-        # 监控中：普通按钮「暂停监控」；暂停时换成主色「开始监控」（这时页面上最该点的就是它）
-        self.toggle_btn = PushButton(FIF.PAUSE, "暂停监控", self.view)
-        self.toggle_btn.clicked.connect(ctl.toggle)
-        self.title_row.addWidget(self.toggle_btn, 0, Qt.AlignVCenter)
-        self.start_btn = PrimaryPushButton(FIF.PLAY, "开始监控", self.view)
-        self.start_btn.clicked.connect(ctl.toggle)
-        self.title_row.addWidget(self.start_btn, 0, Qt.AlignVCenter)
-
         self.status = StatusCard(self.view)
         self.status.mode.currentIndexChanged.connect(self._mode_changed)
         self._mode_names: list[str | None] = [None]
-        self.vbox.addWidget(self.status)
+        # 标题 = 正在用的场景；第二行：触发它的程序 · 状态 ……… 切换方式 · 暂停监控
+        discard(self.status.reason)
+        self.status.reason = self.sub
+        self.title_row.insertWidget(0, self.status.app_icon)
+        self.title_row.insertWidget(2, self.status.state_row)
+        self.title_row.addWidget(self.status.mode, 0, Qt.AlignVCenter)
+        # 监控中：文字链接「暂停监控」；暂停时换成主色「开始监控」（这时页面上最该点的就是它）
+        self.toggle_btn = PillButton("暂停监控", "text", self.head, on_panel=False)
+        self.toggle_btn.clicked.connect(ctl.toggle)
+        self.title_row.addWidget(self.toggle_btn, 0, Qt.AlignVCenter)
+        self.start_btn = PrimaryPushButton(FIF.PLAY, "开始监控", self.head)
+        self.start_btn.clicked.connect(ctl.toggle)
+        self.title_row.addWidget(self.start_btn, 0, Qt.AlignVCenter)
+        self.vbox.setContentsMargins(0, 0, 16 - self.GUTTER, tk.S3)
+        self.vbox.addLayout(self._inset(self.status))
 
-        self.vbox.addWidget(section("我的设备", self.view))
-        self.tiles = TileGrid(6, self.view, show=True)  # 展台卡片（2026-12-01 效果图）
+        self.vbox.addWidget(self._heading("我的设备"))
+        self.tiles = TileGrid(8, self.view, show=True)  # 和场景页一样的格子
         self.tiles.opened.connect(self.open_device)
         self.vbox.addWidget(self.tiles)
         self.other_mice = caption("", self.view)
         self.other_mice.setWordWrap(True)
         self.other_mice.hide()
-        self.vbox.addWidget(self.other_mice)
+        self.vbox.addLayout(self._inset(self.other_mice))
 
         # 下面一行：左「最近切换」，右「今天的使用」
         bottom = QGridLayout()
-        bottom.setHorizontalSpacing(tk.S3)
+        bottom.setHorizontalSpacing(tk.S8)
         bottom.setVerticalSpacing(0)
-        bottom.addWidget(section("最近切换", self.view), 0, 0)
-        bottom.addWidget(section("今天的使用", self.view), 0, 1)
+        bottom.addWidget(self._heading("最近切换"), 0, 0)
+        today_h = self._heading("今天的使用")
+        today_h.setContentsMargins(0, today_h.contentsMargins().top(), 0, 6)
+        bottom.addWidget(today_h, 0, 1)
         self.history = HistoryList(self.view)
         bottom.addWidget(self.history, 1, 0, Qt.AlignTop)  # 没有记录时收成一行：贴在标题下面
         self.today = TodayPanel(self.view)
         self.today.setMaximumHeight(self.history.full_height())
-        bottom.addWidget(self.today, 1, 1)
+        bottom.addLayout(self._inset(self.today, False), 1, 1)
         bottom.setColumnStretch(0, 3)
         bottom.setColumnStretch(1, 2)
         bottom.setRowStretch(1, 1)
@@ -13939,6 +13170,30 @@ class HomePage(Page):
         devices.changed.connect(self._refresh_devices)
         self.today.open_battery.connect(lambda: getattr(self.window(), "open_battery", lambda: None)())
         self.on_running(False)
+
+    def _inset(self, w: QWidget, left: bool = True) -> QVBoxLayout:
+        """这一页的布局从 GUTTER 外面开始（格子的悬停底、记录行要往外探），其余的块自己缩回来和标题对齐。"""
+        lay = QVBoxLayout()
+        lay.setContentsMargins(self.GUTTER if left else 0, 0, self.GUTTER, 0)
+        lay.addWidget(w)
+        return lay
+
+    def _heading(self, text: str) -> QWidget:
+        h = section(text, self.view)
+        m = h.contentsMargins()
+        h.setContentsMargins(self.GUTTER, m.top(), 0, 6)
+        return h
+
+    def _sync_title(self) -> None:
+        """大标题 = 正在用的场景（还没开始时写「概览」）。"""
+        name = self.status.scene.text()
+        name = "概览" if name in ("", "—") else name
+        order = [n for n in self._mode_names if n]
+        old = self.back.name
+        turn = ((order.index(name) > order.index(old)) - (order.index(name) < order.index(old))
+                if name in order and old in order else 0)
+        self.set_title(name, turn)
+        self.status.app_icon.setVisible(self.status.app_icon.ic is not None)
 
     def _refresh_today(self) -> None:
         """「今天的使用」：和续航页同一来源。"""
@@ -13976,26 +13231,26 @@ class HomePage(Page):
             items.append(("耳机降噪", *self._manual("noise_mode", NOISE_NAMES.get(h.get("noise_mode"), "—"))))
         game = (h.get("sonar") or {}).get("game") if h else None
         if game:  # Sonar 是软件：不占设备位，当前游戏通道配置单独一格
-            items.append(("Sonar 游戏通道", game if len(game) <= 16 else game[:15] + "…", game))
+            items.append(("Sonar 游戏通道", game, game))  # 放不下时标签自己省略
         for card, label in ((dev.keyboard_card, "八宝 60 HE"), (dev.rakka_card, "Rakka 60 Atlas")):
             k = card.info or {}
             cur = k.get("current") if k and "error" not in k else None
             if isinstance(cur, int):
                 nm = card.names()[cur]
-                items.append((label, *self._manual(card.profile_key, f"配置 {cur + 1}" + (f" · {nm}" if nm else ""))))
+                val, tip = self._manual(card.profile_key, f"配置 {cur + 1}" + (f" · {nm}" if nm else ""))
+                if tip:
+                    items.append((label, val, tip))
         pad = dev.gamepad_card.pad()
         if pad and pad.get("online") is not False:
             n, nm = pad_profile(pad)
             if n:
-                items.append(("手柄", *self._manual("pad_profile", f"配置 {n}" + (f" · {nm}" if nm else ""))))
+                val, tip = self._manual("pad_profile", f"配置 {n}" + (f" · {nm}" if nm else ""))
+                if tip:
+                    items.append(("手柄", val, tip))
         sc = self._scene if self.ctl.running else None
         ime = sc.settings.get("ime_mode") if sc else None
         if ime in IME_NAMES:
             items.append(("输入法", IME_NAMES[ime], "切到这个场景的程序时切一次"))
-        mic = dev.mic_card.state()
-        if mic is not None and "error" not in mic:
-            items.append(("麦克风", "自动电平" if mic.get("auto_level") == 1 else
-                          (f"增益 {mic['gain'] / 100:g} dB" if "gain" in mic else "已连接"), ""))
         return items[:5]
 
     def _refresh_chips(self) -> None:
@@ -14069,8 +13324,11 @@ class HomePage(Page):
         marks = self._tile_marks()
         am = self.devices.active_mouse()
         active = f"mouse:{am.key}" if am is not None else None  # 轮询率只写到正在用的那只鼠标
+        m_mouse = marks.get("mouse:")
+        if am is not None and am.last.get("wired") and m_mouse and m_mouse[0] == "已跳过" and "休眠" in (m_mouse[2] or ""):
+            m_mouse = None  # 在睡的是接收器上的另一只（下面「另外连接着」会写），不是眼前这只插着线的
         for key, tile in self.tiles.tiles.items():
-            m = marks.get("mouse:") if key == active else (None if key.startswith("mouse:") else marks.get(key))
+            m = m_mouse if key == active else (None if key.startswith("mouse:") else marks.get(key))
             tile.set_badge(m)
         self._refresh_chips()  # 键盘配置名可能刚读到
         txt = self.devices.other_text
@@ -14109,7 +13367,7 @@ class HomePage(Page):
         elif self.ctl.pinned_name:
             items = [("监控中", "ok", "", True), ("手动锁定", "warn", "不随前台程序切换")]
         else:
-            items = [("监控中", "ok", "", True), ("自动切换", "neutral", "按前台程序")]
+            items = [("监控中", "ok", "按前台程序自动切换", True)]
         res = getattr(self, "_last_results", None)
         if self.ctl.running and res is not None:
             ok = sum(1 for r in res if r["ok"])
@@ -14134,6 +13392,7 @@ class HomePage(Page):
 
     def _update_state(self) -> None:
         st = self.status
+        self._sync_title()
         self._state_badges()
         if not self.ctl.running:
             st.dot.set(tk.color("text3"))
@@ -14188,7 +13447,7 @@ class HomePage(Page):
                or scene.settings.get("polling_rate"))
         if now:
             st.rate.setText(f"{now} Hz")
-            st.rate.setTextColor(tk.rate_color(now, dark=False), tk.rate_color(now, dark=True))
+            st.rate.setTextColor(tk.color("text", dark=False), tk.color("text", dark=True))
             st.ladder.set_rate(now)
             st.set_rate_mark(now)
             if poll:
@@ -14556,7 +13815,7 @@ class SonarCard(SimpleCardWidget):
         while self.grid.count():
             w = self.grid.takeAt(0).widget()
             if w:
-                w.deleteLater()
+                discard(w)
         self.boxes.clear()
         self.now_labels.clear()
         if isinstance(data, Exception):
@@ -14585,7 +13844,7 @@ class SonarCard(SimpleCardWidget):
             box.currentIndexChanged.connect(lambda i, v=vad: self._changed(v, i))
             self.grid.addWidget(box, row, 2, Qt.AlignRight | Qt.AlignVCenter)
             self.boxes[vad] = box
-            now = caption("", self)  # Sonar 里现在选的（耳机读数带回来的），挨着下拉框
+            now = fit_caption(self)  # Sonar 里现在选的（耳机读数带回来的），挨着下拉框
             now.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
             now.setMinimumWidth(tk.S1)
             now.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
@@ -14946,6 +14205,1613 @@ MIC_AUTO_TIP = ("用的是自动电平：压缩器和限幅器只在手动模式
                 "想用它们，把「麦克风增益」改成「手动」。")
 
 
+# ============================================================
+#  场景墙（2026-12-24 用户从设计稿里选的 C）：左边固定面板 + 右边可以滑动的竖条
+#  面板里直接改常用设置，少见的设置在「全部设置」；竖条宽度固定，放不下就往右滑，不越压越窄。
+#  竖条的内容仍来自 ScenesPage.list 的每一项（同一份数据），这里只负责画和操作。
+# ============================================================
+def wall_font(size: int, base: QFont, bold: bool = False) -> QFont:
+    return tk.font(size, QFont.DemiBold if bold else QFont.Normal, base)
+
+
+def flow_draw(p: QPainter, k: float, dx: float, dy: float, new, old=None) -> None:
+    """换内容：旧的顺着 (dx, dy) 的反方向移开并淡出，新的从那边过来淡入。k = 进度（已经缓动过）；new / old 是画图函数。"""
+    if k >= 1.0:
+        new()
+        return
+    base, dev = p.opacity(), p.device()
+    dpr = (dev.devicePixelRatioF() if dev is not None else 1.0) or 1.0
+    snap = lambda v: round(v * dpr) / dpr  # 对齐物理像素，字不会边走边糊
+    for draw, a, t in ((old, 1.0 - k * 2.8, -k), (new, (k - 0.34) / 0.5, 1.0 - k)):
+        if draw is not None and a > 0:
+            p.save()
+            p.setOpacity(base * min(1.0, a))
+            p.translate(snap(dx * t), snap(dy * t))
+            draw()
+            p.restore()
+
+
+def lerp_rect(a: QRectF, b: QRectF, t: float) -> QRectF:
+    mix = lambda x, y: x + (y - x) * t
+    return QRectF(mix(a.x(), b.x()), mix(a.y(), b.y()), mix(a.width(), b.width()), mix(a.height(), b.height()))
+
+
+class FadeOver(QWidget):
+    """原来的画面盖在上面淡掉，播完删掉自己，不挡鼠标。三种用法：
+    - 只给 shot：平滑换成新的（排版没变，只有几处值不同——没变的地方看着完全不动）；
+    - quick：旧的快速淡掉（下面的新内容自己会飞入）；
+    - plate（颜色）：旧的先淡成一块空底，新的再浮出来；keep 以上（场景名）不盖底，名字一直在。"""
+
+    def __init__(self, host: QWidget, shot: QPixmap, quick: bool = False, plate: QColor | None = None, keep: int = 0) -> None:
+        super().__init__(host)
+        self.shot, self.quick, self.plate, self.keep = shot, quick, plate, keep
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self.setGeometry(QRect(QPoint(0, 0), shot.deviceIndependentSize().toSize()))
+        curve = QEasingCurve(QEasingCurve.Linear) if quick or plate is not None else None
+        self.tw = Tween(self, 0.0, tk.T_NORMAL if quick else tk.T_PAGE if plate is not None else tk.T_ENTER, curve)
+        self.tw.anim.finished.connect(self.deleteLater)
+        self.show()
+        self.raise_()
+        self.tw.to(1.0, start=0.0)
+        if not self.tw.running():
+            discard(self)
+
+    @staticmethod
+    def take(w: QWidget, bg: QColor | None = None) -> QPixmap | None:
+        """拍下现在的样子；系统关了动画 / 没显示时不拍。bg：连底色一起拍（真正的交叉淡化：没变的地方一点不闪，
+        变了的地方开头也不叠影），不给就是透明底。"""
+        if not tk.motion_duration(1) or not w.isVisible() or w.window().isMinimized():
+            return None
+        dpr = w.devicePixelRatioF()
+        pm = QPixmap(math.ceil(w.width() * dpr), math.ceil(w.height() * dpr))
+        pm.setDevicePixelRatio(dpr)
+        pm.fill(bg or Qt.transparent)
+        w.render(pm, QPoint(), renderFlags=QWidget.DrawChildren)
+        return pm
+
+    def paintEvent(self, e) -> None:
+        p = QPainter(self)
+        t = self.tw.value
+        if self.plate is not None:
+            p.setRenderHint(QPainter.Antialiasing)
+            p.setOpacity(1.0 - max(0.0, min(1.0, (t - 0.35) / 0.65)) ** 0.6)
+            p.save()
+            p.setClipRect(0, self.keep, self.width(), self.height())
+            p.setPen(Qt.NoPen)
+            p.setBrush(self.plate)
+            p.drawRoundedRect(QRectF(self.rect()), tk.R_WALL, tk.R_WALL)
+            p.restore()
+            t = min(1.0, t / 0.4)
+        p.setOpacity((1.0 - t) ** 2 if self.quick else 1.0 - t)
+        p.drawPixmap(0, 0, self.shot)
+
+
+class PillButton(QAbstractButton):
+    """场景墙里的按钮。kind：solid 实心 · line 描边 · text 带下划线的文字 · live 黄底「正在用」（不能点）。"""
+
+    def __init__(self, text: str, kind: str = "solid", parent=None, on_panel: bool = True) -> None:
+        super().__init__(parent)
+        self.kind, self.on_panel = kind, on_panel
+        self.shown = True                              # 要不要显示（淡出途中控件还在）
+        self.alpha = Tween(self, 1.0, tk.T_NORMAL, on_step=self._faded)
+        self.tone = Tween(self, 0.0, tk.T_ENTER)       # 实心黑 0 → 1 正在用的黄
+        self.wide = Tween(self, 0.0, tk.T_ENTER, on_step=lambda: self._resized())
+        self.on_resize = lambda: None
+        self._gone = ""                                # 正在被盖掉的旧文字
+        self.setText(text)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.TabFocus)
+
+    def setText(self, text: str) -> None:
+        super().setText(text)
+        self.setAccessibleName(text)
+        w = QFontMetricsF(wall_font(tk.F_BODY, self.font(), True)).horizontalAdvance(text)
+        self.full_w = math.ceil(w) + (4 if self.kind == "text" else 36)
+        self.setFixedSize(self.full_w, 36)
+        self.wide.jump(self.full_w)
+
+    def become(self, kind: str, text: str) -> None:
+        """「切到这个场景」↔「正在用」：同一个按钮变色、变宽、换字，不是一个消失另一个冒出来。"""
+        if (kind, text) == (self.kind, self.text()):
+            return
+        old, w = self.text(), self.width()
+        self.kind = kind
+        self.setCursor(Qt.ArrowCursor if kind == "live" else Qt.PointingHandCursor)
+        self.setText(text)
+        self._gone = old
+        self.wide.to(self.full_w, start=w)
+        self.tone.to(1.0 if kind == "live" else 0.0)
+        self.update()
+
+    def _resized(self) -> None:
+        if self.wide.value:
+            self.setFixedWidth(round(self.wide.value))
+            self.on_resize()
+
+    def show_soft(self, on: bool) -> None:
+        """淡入 / 淡出；淡出完才真的藏起来。"""
+        if on != self.shown or (on and self.isHidden()):
+            self.shown = on
+            if on:
+                self.show()
+            self.alpha.to(1.0 if on else 0.0, tk.T_NORMAL if on else tk.T_FAST)
+        if not on and not self.alpha.running():
+            self.hide()
+
+    def _faded(self) -> None:
+        if not self.shown and self.alpha.value <= 0:
+            self.hide()
+        self.update()
+
+    def enterEvent(self, e) -> None:
+        super().enterEvent(e)
+        self.update()
+
+    def leaveEvent(self, e) -> None:
+        super().leaveEvent(e)
+        self.update()
+
+    def paintEvent(self, e) -> None:
+        p = QPainter(self)
+        p.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing)
+        r = QRectF(self.rect()).adjusted(.5, .5, -.5, -.5)
+        ink = tk.color("wall_ink" if self.on_panel else "text")
+        rad = r.height() / 2
+        hot = self.underMouse() and self.kind != "live"
+        p.setOpacity(self.alpha.value * (0.7 if self.isDown() and self.kind != "live" else 1.0))
+        fg = ink
+        if self.kind in ("solid", "live"):  # 黑和黄两层：换的时候新的一层从右边（竖条那边）盖过来，不经过脏兮兮的中间色
+            k = self.tone.value
+            solid = (mix_color(ink, tk.color("wall_ink2"), 0.5) if hot else ink, tk.color("wall_panel"))
+            live = (QColor(tk.BRAND), QColor(tk.INK))
+            now, was = (live, solid) if self.kind == "live" else (solid, live)
+            done = k if self.kind == "live" else 1.0 - k
+            p.setFont(wall_font(tk.F_BODY, self.font(), self.kind == "live"))
+            edge = r.right() - r.width() * done
+            for (bg, word), text, box, on in ((was, self._gone, QRectF(0, 0, edge, self.height()), done < 1),
+                                              (now, self.text(), QRectF(edge, 0, self.width() - edge, self.height()), done > 0)):
+                if on:
+                    p.save()
+                    if 0 < done < 1:
+                        p.setClipRect(box)
+                    p.setPen(Qt.NoPen)
+                    p.setBrush(bg)
+                    p.drawRoundedRect(r, rad, rad)
+                    p.setPen(word)
+                    p.drawText(r, Qt.AlignCenter, text)
+                    p.restore()
+        elif self.kind == "line":
+            p.setPen(QPen(tk.color("wall_line"), 1))
+            p.setBrush(tk.color("hover") if hot else Qt.NoBrush)
+            p.drawRoundedRect(r, rad, rad)
+        if self.kind not in ("solid", "live"):
+            p.setFont(wall_font(tk.F_BODY, self.font()))
+            p.setPen(fg)
+            p.drawText(r, Qt.AlignCenter, self.text())
+        if self.kind == "text":
+            w = QFontMetricsF(p.font()).horizontalAdvance(self.text())
+            y = r.center().y() + 10
+            c = QColor(fg)
+            c.setAlpha(255 if hot else 120)
+            p.setPen(QPen(c, 1))
+            p.drawLine(QPointF(r.center().x() - w / 2, y), QPointF(r.center().x() + w / 2, y))
+        if self.hasFocus():
+            p.setPen(QPen(ink, 2))
+            p.setBrush(Qt.NoBrush)
+            p.drawRoundedRect(r.adjusted(1, 1, -1, -1), rad, rad)
+
+
+class SettingCell(QAbstractButton):
+    """面板里的一格：产品图 + 现在的值 + 名字。没单独设置（跟随默认）时整格变淡。"""
+
+    LIFT = 6  # 图的底边比格子图区的底高一点，给落地阴影和下面的字留空
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.spec: dict = {}
+        self.art: DeviceArt | None = None
+        self._shot: tuple | None = None
+        self.was: dict | None = None    # 换场景时原来那套，正在移开
+        self.k = 1.0                    # 换到哪了（面板统一走时钟）
+        self.dx = self.dy = 0.0
+        self.glow = Tween(self, 0.0, tk.T_NORMAL)
+        self.setCheckable(True)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.TabFocus)
+
+    def set_spec(self, s: dict) -> None:
+        art = s.get("art")
+        if art and self.art is None:
+            self.art = DeviceArt(art[0], self, art[1], w=126, h=88, stage=False)
+            self.art.glow = False
+            self.art.hide()  # 只借它读图和画插画，自己不显示
+        elif art:
+            self.art.set_stem(*art)
+        old, self.spec = self.spec, s
+        if old and any(old.get(k) != s.get(k) for k in ("value", "own", "label", "key")):
+            self.was = old
+        self.setAccessibleName(f"{s['label']}：{s['value']}" + ("，跟随默认" if s["inherits"] and not s["own"] else ""))
+        self.setToolTip(s.get("tip", ""))
+        self.update()
+
+    def _pixmap(self, w: int, h: int) -> QPixmap:
+        """产品图画成一张透明底的图；图、主题、大小没变就用上次的。"""
+        dpr = self.devicePixelRatioF()
+        pix = self.art.pix
+        key = (self.art.stem, pix.cacheKey() if pix is not None else 0, isDarkTheme(), w, h, dpr)
+        if self._shot is None or self._shot[0] != key:
+            pm = QPixmap(round(w * dpr), round(h * dpr))
+            pm.setDevicePixelRatio(dpr)
+            pm.fill(Qt.transparent)
+            if is_photo(pix):  # 带背景的实拍照：裁成圆角图，不然是一块突兀的方底
+                q = QPainter(pm)
+                q.setRenderHints(QPainter.Antialiasing | QPainter.SmoothPixmapTransform)
+                box = QPainterPath()
+                box.addRoundedRect(QRectF(0, 0, w, h), tk.R_CARD, tk.R_CARD)
+                q.setClipPath(box)
+                k = max(w / pix.width(), h / pix.height())
+                src = QRectF(0, 0, w / k, h / k)
+                src.moveCenter(QPointF(pix.width() / 2, pix.height() / 2))
+                q.drawPixmap(QRectF(0, 0, w, h), pix, src)
+                q.end()
+            else:
+                self.art.setFixedSize(w, h)
+                self.art.render(pm, QPoint(), renderFlags=QWidget.DrawChildren)
+            self._shot = (key, pm)
+        return self._shot[1]
+
+    def enterEvent(self, e) -> None:
+        super().enterEvent(e)
+        self.glow.to(1.0)
+
+    def leaveEvent(self, e) -> None:
+        super().leaveEvent(e)
+        self.glow.to(0.0)
+
+    def paintEvent(self, e) -> None:
+        s, was, k = self.spec, self.was, self.k
+        if not s:
+            return
+        p = QPainter(self)
+        p.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing | QPainter.SmoothPixmapTransform)
+        r = QRectF(self.rect())
+        if self.glow.value > 0 and not self.isChecked():  # 选中的框由面板画（在格子之间滑）
+            p.setPen(Qt.NoPen)
+            p.setBrush(tk.color("wall_well"))
+            p.setOpacity(0.6 * self.glow.value)
+            p.drawRoundedRect(r.adjusted(1, 1, -1, -1), tk.R_CARD, tk.R_CARD)
+            p.setOpacity(1.0)
+        aw = int(min(r.width() - 20, 190))
+        ah = max(28, min(int(aw * 0.85), 150, int(r.height()) - 74))  # 格子越大图越大
+        shade = lambda x: 1.0 if x["own"] else 0.42
+        p.setOpacity(shade(s) if was is None else shade(was) + (shade(s) - shade(was)) * k)
+        if self.art is not None and s.get("art"):
+            pm = self._pixmap(aw, ah)
+            # 插画 / 透明底图在画布里是居中的：靠左对齐到文字，底边对齐到同一条线
+            left, low = (0.0, 0.0) if is_photo(self.art.pix) else self._gaps(pm)
+            p.drawPixmap(QPointF(10 - left, 10 + low - self.LIFT), pm)
+        else:
+            side = min(52, ah)
+            box = QRectF(10, 10 + ah - side - self.LIFT, side, side)
+            p.setPen(Qt.NoPen)
+            p.setBrush(tk.color("wall_ink"))
+            p.drawRoundedRect(box, tk.R_CARD, tk.R_CARD)
+            if was is not None and isinstance(s.get("glyph"), str) and was.get("glyph") != s["glyph"]:
+                p.save()
+                p.setClipRect(box, Qt.IntersectClip)
+                flow_draw(p, k, 0, 18, lambda: self._glyph(p, box, s), lambda: self._glyph(p, box, was))
+                p.restore()
+            else:
+                self._glyph(p, box, s)
+        p.setOpacity(1.0)
+        y = 10 + ah + 8
+        if was is None:
+            self._words(p, s, y)
+        else:
+            flow_draw(p, k, self.dx, self.dy, lambda: self._words(p, s, y, "value"), lambda: self._words(p, was, y, "value"))
+            if self._label(was) != self._label(s):
+                flow_draw(p, k, 0, 0, lambda: self._words(p, s, y, "label"), lambda: self._words(p, was, y, "label"))
+            else:
+                self._words(p, s, y, "label")
+        if self.hasFocus() and not self.isChecked():
+            p.setPen(QPen(tk.color("wall_ink"), 2, Qt.DotLine))
+            p.setBrush(Qt.NoBrush)
+            p.drawRoundedRect(r.adjusted(1, 1, -1, -1), tk.R_CARD, tk.R_CARD)
+
+    def _glyph(self, p: QPainter, box: QRectF, s: dict) -> None:
+        if isinstance(s.get("glyph"), str):
+            p.setPen(tk.color("wall_panel"))
+            p.setFont(wall_font(tk.F_SUBTITLE, self.font(), True))
+            p.drawText(box, Qt.AlignCenter, s["glyph"])
+        else:
+            s["glyph"].render(p, QRectF(box.center().x() - 12, box.center().y() - 12, 24, 24), color=tk.color("wall_panel"))
+
+    @staticmethod
+    def _label(s: dict) -> str:
+        return s["label"] + ("，跟随默认" if not s["own"] and s["inherits"] else "")
+
+    def _words(self, p: QPainter, s: dict, y: float, part: str = "") -> None:
+        tw = self.width() - 16
+        if part != "label":
+            big = wall_font(tk.F_SUBTITLE, self.font(), s["own"])
+            if QFontMetricsF(big).horizontalAdvance(s["value"]) > tw:  # 长名字换小一号，再放不下才截断
+                big = wall_font(tk.F_BODY, self.font(), s["own"])
+            p.setFont(big)
+            p.setPen(tk.color("wall_ink" if s["own"] else "wall_ink2"))
+            p.drawText(QRectF(10, y, tw, 26), Qt.AlignVCenter | Qt.AlignLeft,
+                       QFontMetricsF(big).elidedText(s["value"], Qt.ElideRight, tw))
+        if part != "value":
+            cap = wall_font(tk.F_CAPTION, self.font())
+            p.setFont(cap)
+            p.setPen(tk.color("wall_ink2"))
+            p.drawText(QRectF(10, y + 26, tw, 18), Qt.AlignVCenter | Qt.AlignLeft,
+                       QFontMetricsF(cap).elidedText(self._label(s), Qt.ElideRight, tw))
+
+    def _gaps(self, pm: QPixmap) -> tuple[float, float]:
+        """图的左边、底边各有多少空白（只算一次）。各家产品图留白不一样，去掉以后左边对齐文字、底边在一条线上。"""
+        if len(self._shot) == 2:
+            img = pm.toImage().scaledToHeight(min(pm.height(), 200), Qt.SmoothTransformation)
+            k = pm.height() / max(1, img.height()) / pm.devicePixelRatio()
+            solid = lambda x, y: img.pixelColor(x, y).alpha() > 90  # 落地阴影不算
+            ww, hh = img.width(), img.height()
+            left = next((x for x in range(ww) if any(solid(x, y) for y in range(0, hh, 2))), 0)
+            low = next((n for n in range(hh) if any(solid(x, hh - 1 - n) for x in range(0, ww, 2))), 0)
+            self._shot = (*self._shot, (left * k, low * k))
+        return self._shot[2]
+
+
+class OptionBar(QWidget):
+    """一排选项，选中的那个黑底；一个都没选 = 跟随默认。"""
+    picked = Signal(object)
+    H = 40
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.items: list[tuple[str, object]] = []
+        self.current: object = None
+        self.hover = -1
+        self._from: QRectF | None = None              # 黑块从哪滑过来（None = 直接在位）
+        self._old: tuple | None = None                # 换成另一台设备的选项：原来那排淡出
+        self.slide = Tween(self, 1.0, tk.T_ENTER)
+        self.show_k = Tween(self, 0.0, tk.T_NORMAL)   # 黑块显不显示（跟随默认时没有）
+        self.mix = Tween(self, 1.0, tk.T_ENTER)
+        self.setFixedHeight(self.H)
+        self.setMouseTracking(True)
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.StrongFocus)
+
+    def set_items(self, items: list[tuple[str, object]], current: object) -> None:
+        items = list(items)
+        same = [t for t, _v in items] == [t for t, _v in self.items]
+        old, had = self._spot(), self.index() >= 0
+        if self.items and not same:
+            self._old = (self.items, self.rects(), old if had else None)
+        moved = current != self.current or not same
+        self.items, self.current = items, current
+        self.setAccessibleName("、".join(t + ("（选中）" if v == current else "") for t, v in items))
+        has = self.index() >= 0
+        if not same:
+            self._from = None
+            self.show_k.jump(1.0 if has else 0.0)
+            self.mix.to(1.0, start=0.0) if self._old else self.mix.jump(1.0)
+        elif moved:
+            if has and had and old is not None:
+                self._from = old
+                self.slide.to(1.0, start=0.0)
+            if has:
+                self._last = self.index()
+            self.show_k.to(1.0 if has else 0.0)
+        self._last = self.index() if has else getattr(self, "_last", -1)
+        self.update()
+
+    def index(self) -> int:
+        return next((i for i, (_t, v) in enumerate(self.items) if v == self.current), -1)
+
+    def _spot(self) -> QRectF | None:
+        """黑块现在画在哪（滑动中 = 中间位置）。"""
+        i, rs = self.index(), self.rects()
+        i = i if i >= 0 else getattr(self, "_last", -1)  # 正在淡出：留在原来那格
+        if not 0 <= i < len(rs):
+            return None
+        return lerp_rect(self._from, rs[i], self.slide.value) if self._from is not None and self.slide.value < 1 else rs[i]
+
+    def rects(self) -> list[QRectF]:
+        """按文字长短分宽度：短的不浪费，长的不截断。"""
+        if not self.items:
+            return []
+        fm = QFontMetricsF(wall_font(tk.F_BODY, self.font(), True))
+        need = [fm.horizontalAdvance(t) + 16 for t, _v in self.items]
+        room = self.width() - 4 * (len(need) - 1)
+        extra = (room - sum(need)) / len(need)
+        out, x = [], 0.0
+        for n in need:
+            w = n + extra if extra > 0 else n * room / sum(need)
+            out.append(QRectF(x, 0, w, self.H))
+            x += w + 4
+        return out
+
+    def _at(self, pos: QPointF) -> int:
+        return next((i for i, r in enumerate(self.rects()) if r.contains(pos)), -1)
+
+    def mouseMoveEvent(self, e) -> None:
+        i = self._at(e.position())
+        if i != self.hover:
+            self.hover = i
+            self.update()
+
+    def leaveEvent(self, e) -> None:
+        self.hover = -1
+        self.update()
+
+    def mouseReleaseEvent(self, e) -> None:
+        i = self._at(e.position())
+        if e.button() == Qt.LeftButton and i >= 0:
+            self.picked.emit(self.items[i][1])
+
+    def keyPressEvent(self, e) -> None:
+        now = self.index()
+        step = {Qt.Key_Left: -1, Qt.Key_Right: 1}.get(e.key())
+        if step and self.items:
+            self.picked.emit(self.items[max(0, min(len(self.items) - 1, now + step))][1])
+        else:
+            super().keyPressEvent(e)
+
+    def paintEvent(self, e) -> None:
+        p = QPainter(self)
+        p.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing)
+        new = lambda: self._row(p, self.items, self.rects(), self._spot(), self.show_k.value, self.hover)
+        old = (lambda: self._row(p, *self._old, 1.0, -1)) if self._old else None
+        flow_draw(p, self.mix.value, 0, tk.RISE, new, old)
+        if self.mix.value >= 1:
+            self._old = None
+        self._focus(p)
+
+    def _row(self, p: QPainter, items: list, rects: list[QRectF], spot: QRectF | None, k: float, hover: int) -> None:
+        ink, panel = tk.color("wall_ink"), tk.color("wall_panel")
+        if hover >= 0 and not (spot is not None and k >= 1 and rects[hover] == spot):
+            p.setPen(Qt.NoPen)
+            p.setBrush(panel)
+            p.drawRoundedRect(rects[hover], 6, 6)
+
+        def words(color: QColor, bold: bool) -> None:
+            f = wall_font(tk.F_BODY, self.font(), bold)
+            p.setFont(f)
+            p.setPen(color)
+            for (text, _v), r in zip(items, rects):
+                p.drawText(r, Qt.AlignCenter, QFontMetricsF(f).elidedText(text, Qt.ElideRight, r.width() - 6))
+        words(ink, False)
+        if spot is not None and k > 0:  # 黑块盖在上面，滑到哪、哪里的字变成浅色
+            p.save()
+            p.setOpacity(p.opacity() * k)
+            p.setPen(Qt.NoPen)
+            p.setBrush(ink)
+            p.drawRoundedRect(spot, 6, 6)
+            p.setClipRect(spot, Qt.IntersectClip)
+            words(panel, True)
+            p.restore()
+
+    def _focus(self, p: QPainter) -> None:
+        if self.hasFocus():
+            p.setPen(QPen(tk.color("wall_line"), 1.5))
+            p.setBrush(Qt.NoBrush)
+            p.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 6, 6)
+
+
+class ScenePanel(QWidget):
+    """左边固定的大面板：现在选中的场景。设置随点随存；整块自己排版，窗口矮时产品图先变小。"""
+    use_scene = Signal()
+    open_all = Signal(str)          # 打开「全部设置」并滚到哪一块（"" = 顶部）
+    edited = Signal(str, object)    # 哪一项（格子的 key）、新值（None = 跟随默认）
+    PAD = 26
+    FLOW = tk.T_PAGE + 3 * tk.STAGGER // 2      # 换场景总共多久：名字先走，格子按列错开半拍跟上
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.info: dict = {"name": "", "apps": "", "live": False, "can_use": False, "match": False, "disabled": False}
+        self.specs: list[dict] = []
+        self.key = "mouse"
+        self.cells: list[SettingCell] = []
+        self.flow = Tween(self, self.FLOW, self.FLOW, QEasingCurve(QEasingCurve.Linear), on_step=self._flowed)
+        self.turn = 0                                 # 往哪边换：1 = 选了右边的场景，-1 = 左边，0 = 同一个场景里改
+        self.old: dict | None = None                  # 原来的名字 / 程序，正在移开
+        self.frame = Tween(self, 1.0, tk.T_ENTER)     # 选中框在格子之间滑
+        self._frame_from: QRectF | None = None
+        self.head = Tween(self, 1.0, tk.T_ENTER)      # 下面那块换成另一台设备：标题换字
+        self._head_old: dict | None = None
+        self._head: tuple | None = None
+        self.use_btn = PillButton("切到这个场景", "solid", self)
+        self.use_btn.on_resize = self._place_use
+        self.use_btn.clicked.connect(lambda: self.use_scene.emit() if self.use_btn.kind != "live" else None)
+        self.match_btn = PillButton("增减程序", "text", self)
+        self.match_btn.clicked.connect(lambda: self.open_all.emit("match"))
+        self.all_btn = PillButton("全部设置", "text", self)
+        self.all_btn.clicked.connect(lambda: self.open_all.emit(""))
+        self.follow_btn = PillButton("改成跟随默认", "text", self)
+        self.follow_btn.clicked.connect(lambda: self.edited.emit(self.key, None))
+        self.options = OptionBar(self)
+        self.options.picked.connect(lambda v: self.edited.emit(self.key, v))
+        self.more_btn = PillButton("逐项设置", "line", self)
+        self.more_btn.clicked.connect(lambda: self.open_all.emit(self.key))
+
+    def spec(self) -> dict | None:
+        return next((s for s in self.specs if s["key"] == self.key), None)
+
+    def set_scene(self, info: dict, specs: list[dict], turn: int = 0) -> None:
+        before, self.info, self.specs = self.info, info, specs
+        if self.spec() is None and specs:
+            self.key = specs[0]["key"]
+        while len(self.cells) < len(specs):
+            c = SettingCell(self)
+            c.clicked.connect(lambda _on=False, i=len(self.cells): self.pick(self.specs[i]["key"]))
+            self.cells.append(c)
+        for c, s in zip(self.cells, specs):
+            c.set_spec(s)
+        self._sync()
+        head = any(before[k] != info[k] for k in ("name", "apps", "disabled"))
+        if before["name"] and (head or any(c.was for c in self.cells)):
+            self.turn, self.old = turn, before if head else None
+            cols = self._cols(len(specs))
+            for i, c in enumerate(self.cells):
+                c.late = (i % cols if turn >= 0 else cols - 1 - i % cols) * tk.STAGGER // 2
+                c.dx, c.dy = 24.0 * turn, 0.0 if turn else float(tk.RISE)
+            self.flow.to(self.FLOW, start=0.0)
+        else:
+            self._rest()
+
+    def _rest(self) -> None:
+        self.old = None
+        for c in self.cells:
+            c.was, c.k = None, 1.0
+
+    def _k(self, late: float = 0.0) -> float:
+        return tk.ease_out().valueForProgress(max(0.0, min(1.0, (self.flow.value - late) / tk.T_PAGE)))
+
+    def _flowed(self) -> None:
+        if self.old is not None:
+            self.update(0, 0, self.width(), 122)
+        for c in self.cells:
+            if c.was is not None:
+                c.k = self._k(c.late)
+                c.update()
+        if self.flow.value >= self.FLOW:
+            self._rest()
+
+    def _frame(self) -> QRectF | None:
+        """选中框现在画在哪。"""
+        c = next((c for c, s in zip(self.cells, self.specs) if s["key"] == self.key), None)
+        if c is None:
+            return None
+        to = QRectF(c.geometry())
+        return lerp_rect(self._frame_from, to, self.frame.value) if self._frame_from is not None and self.frame.value < 1 else to
+
+    def pick(self, key: str) -> None:
+        if key == self.key:
+            return
+        was = self._frame()
+        self.key = key
+        self._sync()
+        if was is not None:
+            self._frame_from = was
+            self.frame.to(1.0, start=0.0)
+
+    def _sync(self) -> None:
+        for i, c in enumerate(self.cells):
+            c.setVisible(i < len(self.specs))
+            if i < len(self.specs):
+                c.setChecked(self.specs[i]["key"] == self.key)
+        i = self.info
+        self.use_btn.become(*(("live", "正在用") if i["live"] else ("solid", "切到这个场景")))
+        self.use_btn.show_soft(i["live"] or i["can_use"])
+        self.match_btn.show_soft(i["match"])
+        s = self.spec()
+        if s is not None:
+            self.options.set_items(s["options"], s["current"])
+            if s["follow"]:
+                self.follow_btn.setText(s["follow"])
+            idle = "" if s["own"] or not s["follow"] else s["idle"]
+            self.follow_btn.show_soft(bool(s["follow"]) and s["own"])
+            now = (s["title"], idle)
+            if self._head is not None and now != self._head:
+                self._head_old = self._head
+                self.head.to(1.0, start=0.0)
+            self._head = now
+            self.more_btn.setVisible(bool(s.get("more")))
+            self.more_btn.setText(s.get("more") or "")
+        self._place()
+        self.update()
+
+    # ---- 排版 ----
+    def _place_use(self) -> None:
+        self.use_btn.move(self.width() - self.PAD - self.use_btn.width(), 28)
+
+    @staticmethod
+    def _cols(n: int) -> int:
+        return 4 if n > 6 or n == 4 else 3 if n > 2 else 2
+
+    def _place(self) -> None:
+        w, h, pad = self.width(), self.height(), self.PAD
+        self._place_use()
+        self.all_btn.move(w - pad - self.all_btn.width(), 78)
+        self.match_btn.move(self.all_btn.x() - 20 - self.match_btn.width(), 78)
+        self.ed = QRectF(pad, h - 22 - 98, w - 2 * pad, 98)
+        self.options.setGeometry(int(self.ed.x()) + 12, int(self.ed.y()) + 46,
+                                 int(self.ed.width()) - 24 - ((self.more_btn.width() + 8) if self.more_btn.isVisibleTo(self) else 0),
+                                 OptionBar.H)
+        self.more_btn.move(int(self.ed.right()) - 12 - self.more_btn.width(), int(self.ed.y()) + 48)
+        self.follow_btn.move(int(self.ed.right()) - 14 - self.follow_btn.width(), int(self.ed.y()) + 6)
+        n = len(self.specs)
+        if not n:
+            return
+        cols = self._cols(n)
+        rows = -(-n // cols)
+        top, gap, x0 = 126, 6, pad - 10
+        room = self.ed.y() - 14 - top
+        cw = (w - 2 * x0 - gap * (cols - 1)) / cols
+        ch = min(min(cw - 20, 190) * 0.85 + 78, (room - gap * (rows - 1)) / rows)
+        top += max(0.0, (room - ch * rows - gap * (rows - 1)) / 2)
+        for i, c in enumerate(self.cells[:n]):
+            r, k = divmod(i, cols)
+            c.setGeometry(round(x0 + k * (cw + gap)), round(top + r * (ch + gap)), int(cw), int(ch))
+
+    def resizeEvent(self, e) -> None:
+        self._place()
+
+    def paintEvent(self, e) -> None:
+        p = QPainter(self)
+        p.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing)
+        p.setPen(Qt.NoPen)
+        p.setBrush(tk.color("wall_panel"))
+        p.drawRoundedRect(QRectF(self.rect()), tk.R_WALL, tk.R_WALL)
+        ink = tk.color("wall_ink")
+        k, old, dx = self._k(), self.old, 40.0 * self.turn
+        dy = 0.0 if self.turn else float(tk.RISE)
+        for part, keys in ((self._name, ("name",)), (self._apps, ("apps", "disabled"))):
+            if old is not None and any(old[x] != self.info[x] for x in keys):
+                flow_draw(p, k, dx, dy, lambda: part(p, self.info), lambda: part(p, old))
+            else:
+                part(p, self.info)
+        if self.spec() is None:
+            return
+        spot = self._frame()
+        if spot is not None:
+            p.setPen(QPen(ink, 2))
+            p.setBrush(tk.color("wall_well"))
+            p.drawRoundedRect(spot.adjusted(1, 1, -1, -1), tk.R_CARD, tk.R_CARD)
+        p.setPen(Qt.NoPen)
+        p.setBrush(tk.color("wall_well"))
+        p.drawRoundedRect(self.ed, tk.R_CARD, tk.R_CARD)
+        for i, draw in enumerate((self._title, self._idle)):
+            now, was = self._head[i], self._head_old[i] if self._head_old else self._head[i]
+            if now != was:
+                flow_draw(p, self.head.value, 0, tk.RISE, lambda: draw(p, now), lambda: draw(p, was))
+            else:
+                draw(p, now)
+
+    def _name(self, p: QPainter, info: dict) -> None:
+        pad = self.PAD
+        right = self.width() - pad - (self.use_btn.full_w + 16 if self.use_btn.shown else 0)
+        f = wall_font(tk.F_WALL, self.font(), True)
+        if QFontMetricsF(f).horizontalAdvance(info["name"]) > right - pad:
+            f = wall_font(tk.F_TITLE, self.font(), True)
+        p.setFont(f)
+        p.setPen(tk.color("wall_ink"))
+        draw_text_gray(p, QRectF(pad, 18, right - pad, 58), Qt.AlignVCenter | Qt.AlignLeft,
+                       QFontMetricsF(f).elidedText(info["name"], Qt.ElideRight, right - pad))
+
+    def _apps(self, p: QPainter, info: dict) -> None:
+        pad, body = self.PAD, wall_font(tk.F_BODY, self.font())
+        p.setFont(body)
+        p.setPen(tk.color("wall_ink2"))
+        end = (self.match_btn if info["match"] else self.all_btn).x() - 16
+        text = ("已停用，不参与匹配 · " if info["disabled"] else "") + info["apps"]
+        p.drawText(QRectF(pad, 78, end - pad, 36), Qt.AlignVCenter | Qt.AlignLeft,
+                   QFontMetricsF(body).elidedText(text, Qt.ElideRight, end - pad))
+
+    def _title(self, p: QPainter, text: str) -> None:
+        p.setFont(wall_font(tk.F_BODY, self.font(), True))
+        p.setPen(tk.color("wall_ink"))
+        p.drawText(QRectF(self.ed.x() + 14, self.ed.y() + 6, self.ed.width() * 0.6, 36), Qt.AlignVCenter | Qt.AlignLeft, text)
+
+    def _idle(self, p: QPainter, text: str) -> None:
+        p.setFont(wall_font(tk.F_BODY, self.font()))
+        p.setPen(tk.color("wall_ink2"))
+        p.drawText(QRectF(self.ed.x(), self.ed.y() + 6, self.ed.width() - 14, 36), Qt.AlignVCenter | Qt.AlignRight, text)
+
+
+class PanelBack(QWidget):
+    """页底：一块面板 + 44 号大标题。换标题时顺着 turn 的方向滑（1 = 从右边来，-1 = 左边，0 = 上下）。"""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.name = self.old = ""
+        self.sub = ""
+        self.turn = 0
+        self.right = 0      # 标题右边留给别的东西的宽度
+        self.brand = lambda: ""   # 标题右边的品牌淡水印（设备页）
+        self.flow = Tween(self, 1.0, tk.T_PAGE, on_step=lambda: self.update(0, 0, self.width(), 114))
+
+    def enter(self) -> None:
+        """从别的页切过来：等旧页淡掉，标题再浮上来（两页标题高度不同，不叠在一起）。"""
+        self.old, self.turn = "", 0
+        self.flow.to(1.0, start=0.0)
+
+    def set_name(self, name: str, turn: int = 0) -> None:
+        if name != self.name:
+            self.old, self.name, self.turn = self.name, name, turn
+            self.setAccessibleName(name)
+            self.flow.to(1.0, start=0.0) if self.old else self.flow.jump(1.0)
+
+    def paintEvent(self, e) -> None:
+        p = QPainter(self)
+        p.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing)
+        p.setPen(Qt.NoPen)
+        p.setBrush(tk.color("full_panel"))
+        p.drawRoundedRect(QRectF(self.rect()), tk.R_WALL, tk.R_WALL)
+        brand = self.brand()
+        if brand and self.width() > 720:
+            paint_brand_mark(p, QRectF(self.width() - ScenePanel.PAD - self.right + 24, 24, self.right - 24, 46), brand,
+                             Qt.AlignRight | Qt.AlignVCenter)
+        flow_draw(p, self.flow.value, 40.0 * self.turn, 0.0 if self.turn else tk.RISE,
+                  lambda: self._title(p, self.name), lambda: self._title(p, self.old))
+        if self.sub:
+            pad = ScenePanel.PAD
+            p.setFont(wall_font(tk.F_BODY, self.font()))
+            p.setPen(tk.color("text2"))
+            sub = lambda: p.drawText(QRectF(pad, 78, self.width() - 2 * pad, 36), Qt.AlignVCenter | Qt.AlignLeft, self.sub)
+            flow_draw(p, 1.0 if self.old else self.flow.value, 0.0, tk.RISE, sub)
+
+    def _title(self, p: QPainter, name: str) -> None:
+        pad, room = ScenePanel.PAD, self.width() - 2 * ScenePanel.PAD - self.right
+        f = wall_font(tk.F_WALL, self.font(), True)
+        if QFontMetricsF(f).horizontalAdvance(name) > room:
+            f = wall_font(tk.F_TITLE, self.font(), True)
+        p.setFont(f)
+        p.setPen(tk.color("text"))
+        draw_text_gray(p, QRectF(pad, 18, room, 58), Qt.AlignVCenter | Qt.AlignLeft,
+                       QFontMetricsF(f).elidedText(name, Qt.ElideRight, room))
+
+
+class FullPanel(PanelBack):
+    """场景页的「全部设置」：和概况同一块面板，场景名的位置、大小不变，右边的链接换成「返回」。
+    里面的设置行不再一张张画卡片，只用细线隔开（plain_rows）。"""
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.sub = "全部设置"
+        self.back_btn = PillButton("返回", "text", self, on_panel=False)
+
+    def resizeEvent(self, e) -> None:
+        self.back_btn.move(self.width() - ScenePanel.PAD - self.back_btn.width(), 78)
+
+
+def plain_rows(root: QWidget) -> None:
+    """面板里的设置行：不画卡片底和边框，只在上面画一条细线；图标和文字靠左对齐到分组标题。"""
+    for c in root.findChildren(QFrame):
+        if isinstance(c, (SettingCard, SimpleCardWidget)) and c.plain is None:
+            c.plain = lambda: tk.color("full_line")
+            lay = c.layout()
+            m = lay.contentsMargins()
+            lay.setContentsMargins(max(0, m.left() - 16), m.top(), max(0, m.right() - 16), m.bottom())
+            tail = lay.itemAt(lay.count() - 1)
+            if isinstance(c, SettingCard) and tail is not None and tail.spacerItem() is not None and not isinstance(c, ExpandCard):
+                tail.spacerItem().changeSize(1, 0)  # 右边的控件也贴齐面板的边
+                lay.invalidate()
+
+
+class StripArrow(QAbstractButton):
+    """竖条区两边的圆形箭头 / 「回到正在用的场景」黄色标签（text 不空时）。"""
+
+    def __init__(self, right: bool, parent=None, live: bool = False) -> None:
+        super().__init__(parent)
+        self.right, self.live = right, live
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.TabFocus)
+        self.setFixedSize(40, 40)
+        if not live:
+            self.setAccessibleName("往右滑" if right else "往左滑")
+        self.hide()
+
+    def set_name(self, text: str) -> None:
+        if text != self.text():
+            self.setText(text)
+            self.setAccessibleName("回到" + text)
+            self.setToolTip("回到正在用的场景")
+            self.want_h = min(200, 28 + math.ceil(vertical_height(text, self._f())))
+            self.setFixedSize(40, self.want_h)
+            self.update()
+
+    def _f(self) -> QFont:
+        return wall_font(tk.F_BODY, self.font(), True)
+
+    def paintEvent(self, e) -> None:
+        p = QPainter(self)
+        p.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing)
+        r = QRectF(self.rect()).adjusted(2, 2, -2, -2)
+        p.setPen(QPen(tk.color("strip_edge"), 1))
+        p.setBrush(QColor(tk.BRAND) if self.live else tk.color("wall_panel"))
+        p.drawRoundedRect(r, 18, 18)
+        ink = QColor(tk.INK) if self.live else tk.color("wall_ink")
+        if self.live:
+            p.setFont(self._f())
+            p.setPen(ink)
+            draw_vertical(p, r.center().x(), 14, self.text(), self.height() - 24)
+            return
+        d = 1 if self.right else -1
+        c = r.center()
+        p.setPen(QPen(ink, 1.8, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.drawPolyline(QPolygonF([QPointF(c.x() - 2.5 * d, c.y() - 5), QPointF(c.x() + 2.5 * d, c.y()), QPointF(c.x() - 2.5 * d, c.y() + 5)]))
+
+
+def _vertical_runs(text: str) -> list[tuple[str, bool]]:
+    """竖排分段：中文一个字一段正着放，英文 / 数字连成一段转 90°。"""
+    runs: list[tuple[str, bool]] = []
+    for ch in text:
+        latin = ord(ch) < 0x2E80
+        if latin and runs and runs[-1][1]:
+            runs[-1] = (runs[-1][0] + ch, True)
+        else:
+            runs.append((ch, latin))
+    return [(t.strip() if lat else t, lat) for t, lat in runs if t.strip()]
+
+
+def vertical_height(text: str, f: QFont) -> float:
+    fm = QFontMetricsF(f)
+    runs = _vertical_runs(text)
+    return sum(fm.horizontalAdvance(t) if lat else f.pixelSize() * 1.12 for t, lat in runs) + 6 * max(0, len(runs) and sum(
+        a[1] != b[1] for a, b in zip(runs, runs[1:])))
+
+
+def draw_vertical(p: QPainter, cx: float, y: float, text: str, room: float) -> None:
+    """从 y 往下竖着写，横向以 cx 居中；放不下时截断加「…」。"""
+    f = p.font()
+    while len(text) > 1 and vertical_height(text, f) > room:
+        text = text.rstrip("…")[:-1] + "…"
+    fm, size, last = QFontMetricsF(f), f.pixelSize(), None
+    for t, latin in _vertical_runs(text):
+        if last is not None and last != latin:
+            y += 6
+        last = latin
+        if latin:
+            w = fm.horizontalAdvance(t)
+            p.save()
+            p.translate(cx, y)
+            p.rotate(90)
+            p.drawText(QRectF(0, -size, w + 2, size * 2), Qt.AlignVCenter | Qt.AlignLeft, t)
+            p.restore()
+            y += w
+        else:
+            p.drawText(QRectF(cx - size, y, size * 2, size * 1.12), Qt.AlignCenter, t)
+            y += size * 1.12
+
+
+class SceneStrips(QWidget):
+    """右边一排竖条，每根一个场景。滚轮一格滑一根、停下时对齐；左右拖排序（Esc 取消）；右键复制 / 停用 / 删除。"""
+    moved = Signal(int, int)
+    menu_at = Signal(int, QPoint)
+    remove = Signal(int)
+    W, GAP = 76, 6
+    START = 8
+    MINI = (("noise_mode", FIF.HEADPHONE), ("pad_profile", FIF.GAME), ("keyboard_profile", FIF.TILES),
+            ("rakka_profile", FIF.TILES), ("ime_mode", FIF.LANGUAGE))
+
+    def __init__(self, source: ListWidget, role: int, parent=None) -> None:
+        super().__init__(parent)
+        self.src, self.role = source, role
+        self.movable = lambda row: False
+        self.mini = lambda key, value: str(value)     # 一项设置在竖条上怎么写
+        self.fields = lambda: [k for k, _i in self.MINI]
+        self.live = -1
+        self.hover = -1
+        self.sx = Tween(self, 0.0, tk.T_ENTER, on_step=self._scrolled)
+        self._acc = 0.0
+        self._press: tuple[int, QPointF] | None = None
+        self.drag = -1                                # 正在拖第几根
+        self._at = self._grab = 0.0                   # 拖着的那根左边在哪（内容坐标）、抓在它的哪里
+        self.slot = -1
+        self._shift: dict[int, Tween] = {}
+        # 画面是连着的：每次画之前和上一次比，位置变了的从原来的地方滑过来（_reconcile）
+        self._names: list[str] | None = None          # 上次画时每根的名字（None = 还没画过 / 刚重新显示，直接到位）
+        self._pos: dict[str, float] = {}              # 上次画时每根在哪（内容坐标）
+        self._lift = -1                               # 排序时在动的那根：浮在别的上面
+        self._loose = False                           # 刚放手：手里那根要滑回格子里
+        self._seat: dict[str, tuple[str, float]] = {}  # 选中块 / 黄块上次在谁身上、画在哪
+        self.mark = Tween(self, 0.0, tk.T_PAGE)       # 选中块离它该在的那根还差多远，归零 = 到位
+        self.gold = Tween(self, 0.0, tk.T_PAGE)       # 「正在用」的黄块，同上
+        self._born: dict[str, Tween] = {}             # 新建的那根淡入
+        self._glow: dict[int, Tween] = {}             # 悬停
+        self._shots: dict[tuple, QPixmap] = {}        # 滑动时每根只画一次字和图标，之后只挪位置；停下就清掉
+        self._cursor = 0.0
+        self._edge = QTimer(self, interval=16, timeout=self._edge_scroll)
+        self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self._kbd_focus = False  # 用键盘移过来 / 按了方向键才画焦点框，鼠标点的不画
+        self.setAccessibleName("场景")
+        self.btn_l, self.btn_r = StripArrow(False, self), StripArrow(True, self)
+        self.live_l, self.live_r = StripArrow(False, self, True), StripArrow(True, self, True)
+        self.btn_l.clicked.connect(lambda: self.step(-self.page()))
+        self.btn_r.clicked.connect(lambda: self.step(self.page()))
+        for b in (self.live_l, self.live_r):
+            b.clicked.connect(self.go_live)
+        for sig in (source.model().dataChanged, source.model().rowsInserted, source.model().rowsRemoved, source.model().modelReset):
+            sig.connect(lambda *_a: self.sync())
+        source.currentRowChanged.connect(self._row_changed)
+
+    # ---- 位置 ----
+    def count(self) -> int:
+        return self.src.count()
+
+    def data(self, i: int) -> dict:
+        it = self.src.item(i)
+        return (it.data(self.role) if it is not None else None) or {}
+
+    def pitch(self) -> int:
+        return self.W + self.GAP
+
+    def limit(self) -> float:
+        return max(0.0, self.count() * self.pitch() - self.GAP - self.width())
+
+    def page(self) -> int:
+        return max(1, self.width() // self.pitch() - 1)
+
+    def rect_of(self, i: int) -> QRectF:
+        return QRectF(i * self.pitch() - self.sx.value, 0, self.W, self.height())
+
+    def row_at(self, pos: QPointF) -> int:
+        i = int((pos.x() + self.sx.value) // self.pitch())
+        return i if 0 <= i < self.count() and self.rect_of(i).contains(pos) else -1
+
+    def scroll_to(self, x: float, animate: bool = True) -> None:
+        x = max(0.0, min(self.limit(), x))
+        self.sx.to(x) if animate else self.sx.jump(x)
+
+    def step(self, n: int) -> None:
+        """滑 n 根，停在整根对齐的位置（最右端除外：贴着右边）。"""
+        at = self.sx.target / self.pitch()
+        self.scroll_to((math.floor(at + 1e-6) + n if n > 0 else math.ceil(at - 1e-6) + n) * self.pitch())
+
+    def reveal(self, i: int, animate: bool = True) -> None:
+        left, x = i * self.pitch(), self.sx.target
+        if left < x:
+            self.scroll_to(left, animate)
+        elif left + self.W > x + self.width():
+            self.scroll_to(math.ceil((left + self.W - self.width()) / self.pitch()) * self.pitch(), animate)
+
+    def go_live(self) -> None:
+        if self.live >= 0:
+            self.src.setCurrentRow(self.live)
+            self.reveal(self.live)
+
+    def _row_changed(self, row: int) -> None:
+        if row >= 0:
+            self.reveal(row, self.isVisible())
+        self.update()
+
+    def sync(self) -> None:
+        """列表内容变了：正在用的是哪根、滚动范围重新算。"""
+        import shiboken6
+        if not shiboken6.isValid(self.src):  # 退出时数据表先拆掉，拆的时候还会发一次信号
+            return
+        self._shots.clear()
+        self.live = next((i for i in range(self.count()) if self.data(i).get("active")), -1)
+        if self.sx.target > self.limit():
+            self.scroll_to(self.limit(), False)
+        self._scrolled()
+
+    def _scrolled(self) -> None:
+        x, lim = self.sx.value, self.limit()
+        self.btn_l.setVisible(x > 8)
+        self.btn_r.setVisible(lim - x > 8)
+        off = ""
+        if self.live >= 0:
+            c = self.live * self.pitch() + self.W / 2
+            off = "l" if c < x else "r" if c > x + self.width() else ""
+            if off:
+                self.live_l.set_name(self.data(self.live).get("name", "") + "正在用")
+                self.live_r.set_name(self.live_l.text())
+                self._place_arrows()
+        self.live_l.setVisible(off == "l")
+        self.live_r.setVisible(off == "r")
+        self.update()
+
+    def resizeEvent(self, e) -> None:
+        self._shots.clear()
+        self._place_arrows()
+        self.scroll_to(self.sx.target, False)
+        if self.src.currentRow() >= 0:
+            self.reveal(self.src.currentRow(), False)  # 窗口变窄：选中的那根别跑出去
+        self._scrolled()
+
+    def _place_arrows(self) -> None:
+        """箭头放在场景名下面、轮询率上面；名字太长、中间没空时才压在名字上。"""
+        y = max(120, min(250, int(self.height() * 0.32)))
+        f = wall_font(tk.F_STRIP, self.font(), True)
+        name = max((vertical_height(self.data(i).get("name", ""), f) for i in range(self.count())), default=0)
+        low = self.height() - 16 - 24 * sum(k in self.fields() for k, _g in self.MINI) - 36 - 46
+        y = max(y, min(int(64 + name + 10), low))
+        for b, side in ((self.btn_l, 0), (self.btn_r, 1)):
+            b.move(self.width() - 44 if side else 4, y)
+        for b, side in ((self.live_l, 0), (self.live_r, 1)):
+            if b.text():  # 下面放不下时缩短，不往上挪去压住箭头
+                b.setFixedHeight(max(60, min(b.want_h, self.height() - y - 54)))
+            b.move(self.width() - 44 if side else 4, y + 46)
+
+    # ---- 鼠标 / 键盘 ----
+    def wheelEvent(self, e) -> None:
+        e.accept()
+        d = e.angleDelta()
+        if abs(d.x()) > abs(d.y()):  # 触控板横着滑：跟手走
+            self.scroll_to(self.sx.value - (e.pixelDelta().x() or d.x() / 2), False)
+            return
+        self._acc -= d.y()
+        n = int(self._acc / 120)
+        if n:
+            self._acc -= n * 120
+            self.step(n)
+
+    def mousePressEvent(self, e) -> None:
+        self._kbd_focus = False
+        i = self.row_at(e.position())
+        if e.button() == Qt.LeftButton and i >= 0:
+            self._press = (i, e.position())
+
+    def mouseMoveEvent(self, e) -> None:
+        if self.drag >= 0:
+            self._drag_to(e.position().x())
+        elif self._press is not None and e.buttons() & Qt.LeftButton:
+            i, start = self._press
+            if abs(e.position().x() - start.x()) >= self.START and self.movable(i):
+                self._begin(i, start.x())
+                self._drag_to(e.position().x())
+        else:
+            i = self.row_at(e.position())
+            if i != self.hover:
+                self._hover(i)
+                self.setCursor(Qt.PointingHandCursor if i >= 0 else Qt.ArrowCursor)
+                self.setToolTip(self.src.item(i).toolTip() if i >= 0 else "")
+                self.update()
+
+    def mouseReleaseEvent(self, e) -> None:
+        press, self._press = self._press, None
+        if self.drag >= 0:
+            self.drop()
+        elif press is not None and e.button() == Qt.LeftButton and self.row_at(e.position()) == press[0]:
+            self.src.setCurrentRow(press[0])
+            self.reveal(press[0])
+
+    def contextMenuEvent(self, e) -> None:
+        i = self.row_at(QPointF(e.pos())) if e.reason() == e.Reason.Mouse else self.src.currentRow()
+        if i >= 0:
+            self.src.setCurrentRow(i)
+            self.menu_at.emit(i, e.globalPos())
+
+    def leaveEvent(self, e) -> None:
+        self._hover(-1)
+
+    def _hover(self, i: int) -> None:
+        was, self.hover = self.hover, i
+        for k, on in ((was, 0.0), (i, 1.0)):
+            if k >= 0:
+                self._glow.setdefault(k, Tween(self, 0.0, tk.T_NORMAL)).to(on)
+        self.update()
+
+    def hideEvent(self, e) -> None:
+        self._names = None  # 再显示时直接到位，不补播看不见的时候发生的变化
+        super().hideEvent(e)
+
+    def keyPressEvent(self, e) -> None:
+        self._kbd_focus = True
+        row, k = self.src.currentRow(), e.key()
+        if k == Qt.Key_Escape and self.drag >= 0:
+            self.drop(cancel=True)
+        elif k in (Qt.Key_Left, Qt.Key_Right):
+            to = row + (1 if k == Qt.Key_Right else -1)
+            if e.modifiers() & Qt.ControlModifier:
+                if self.movable(row) and self.movable(to):
+                    self.moved.emit(row, to)
+            elif 0 <= to < self.count():
+                self.src.setCurrentRow(to)
+        elif k in (Qt.Key_Home, Qt.Key_End):
+            self.src.setCurrentRow(0 if k == Qt.Key_Home else self.count() - 1)
+        elif k == Qt.Key_Delete and self.movable(row):
+            self.remove.emit(row)
+        else:
+            super().keyPressEvent(e)
+
+    def focusInEvent(self, e) -> None:
+        self._kbd_focus = e.reason() in (Qt.TabFocusReason, Qt.BacktabFocusReason, Qt.ShortcutFocusReason)
+        super().focusInEvent(e)
+        self.update()
+
+    def focusOutEvent(self, e) -> None:
+        super().focusOutEvent(e)
+        self.update()
+
+    # ---- 拖动排序 ----
+    def _begin(self, i: int, x: float) -> None:
+        self.drag = self.slot = i
+        self._grab = x - self.rect_of(i).x()
+        self.setCursor(Qt.ClosedHandCursor)
+        self.setFocus(Qt.MouseFocusReason)
+        self._edge.start()
+
+    def _drag_to(self, x: float) -> None:
+        self._cursor = x
+        rows = [i for i in range(self.count()) if self.movable(i)]
+        self._at = max(rows[0] * self.pitch(), min(rows[-1] * self.pitch(), x - self._grab + self.sx.value))
+        self.slot = max(rows[0], min(rows[-1], round(self._at / self.pitch())))
+        for i in rows:
+            if i == self.drag:
+                continue
+            away = self.pitch() if self.slot <= i < self.drag else -self.pitch() if self.drag < i <= self.slot else 0
+            if i not in self._shift:
+                self._shift[i] = Tween(self, 0.0, tk.T_NORMAL)
+            self._shift[i].to(away)
+        self.update()
+
+    def _edge_scroll(self) -> None:
+        """拖到两边时自己滑。"""
+        near = max(0.0, 1 - self._cursor / 48), max(0.0, 1 - (self.width() - self._cursor) / 48)
+        d = (min(1.0, near[1]) - min(1.0, near[0])) * 12
+        if d:
+            was = self.sx.value
+            self.scroll_to(was + d, False)
+            if self.sx.value != was:
+                self._drag_to(self._cursor)
+
+    def drop(self, cancel: bool = False) -> None:
+        a, b = self.drag, self.drag if cancel else self.slot
+        self._edge.stop()
+        self.drag = self.slot = -1
+        self._press = None
+        for tw in self._shift.values():
+            tw.anim.stop()
+        self._shift.clear()
+        self._loose = True  # 没换位置（取消 / 放回原处）也要从手里滑回去
+        self.setCursor(Qt.PointingHandCursor)
+        self.step(0) if self.sx.value < self.limit() else None
+        self.update()
+        if a != b:
+            self.moved.emit(a, b)
+
+    # ---- 画 ----
+    def _x(self, i: int) -> float:
+        """第 i 根现在画在哪（内容坐标，含拖动 / 归位中的偏移）。"""
+        if i == self.drag:
+            return self._at
+        return i * self.pitch() + (self._shift[i].value if i in self._shift else 0.0)
+
+    def _reconcile(self) -> None:
+        """和上一次画的比：排序、增删后每根从原来的位置滑到新位置；选中块、黄块从原来那根滑到新的一根。
+        放在画之前做：换场景要先花点时间读设置，那之后才开始计时，不会一上来就跳过前几帧。"""
+        n, pitch = self.count(), self.pitch()
+        names = [self.data(i).get("name", "") for i in range(n)]
+        sel, live = self.src.currentRow(), self.live
+        fresh = self._names is None
+        if fresh:
+            self._shift.clear()
+            self._born.clear()
+        elif self.drag < 0 and (names != self._names or self._loose):
+            for i, name in enumerate(names):
+                if name in self._pos:
+                    off = self._pos[name] - i * pitch
+                    if abs(off) > 0.5 or i in self._shift:
+                        self._shift.setdefault(i, Tween(self)).to(0.0, tk.T_ENTER, start=off)
+                elif n > len(self._names):  # 数量没变而名字没见过 = 改了名，不用淡入
+                    self._born[name] = Tween(self, 0.0, tk.T_ENTER)
+                    self._born[name].to(1.0)
+            off = {i: abs(tw.value) for i, tw in self._shift.items() if tw.running()}
+            self._lift = max(off, key=lambda i: (off[i], i == sel), default=-1) if n == len(self._names) else -1
+        self._loose = self._loose and self.drag >= 0
+        for key, tw, i in (("sel", self.mark, sel), ("live", self.gold, live)):
+            name = names[i] if 0 <= i < n else ""
+            was, x = self._seat.get(key, ("", 0.0))
+            if fresh or not was or not name:
+                if tw.value or tw.running():
+                    tw.jump(0.0)
+            elif name != was and self.drag < 0:
+                tw.to(0.0, start=x - self._x(i))
+            self._seat[key] = (name, x)
+        if names != self._names:
+            QTimer.singleShot(0, self._place_arrows)  # 场景名变了：箭头重新找空处（不在画的过程里挪控件）
+        self._names = names
+
+    def paintEvent(self, e) -> None:
+        self._reconcile()
+        self._fast = self._moving()
+        if not self._fast:
+            self._shots.clear()
+        p = QPainter(self)
+        p.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing | QPainter.SmoothPixmapTransform)
+        clip = QPainterPath()
+        clip.addRoundedRect(QRectF(self.rect()), tk.R_WALL, tk.R_WALL)
+        p.setClipPath(clip)
+        dpr, sel, live, n = self.devicePixelRatioF() or 1.0, self.src.currentRow(), self.live, self.count()
+        box = lambda x: QRectF(round((x - self.sx.value) * dpr) / dpr, 0, self.W, self.height())
+        rects = {i: box(self._x(i)) for i in range(n)}
+        view = QRectF(self.rect())
+        seen = [i for i in rects if rects[i].intersects(view)]
+        self._pos = {self._names[i]: self._x(i) for i in range(n)}
+        gold = box(self._x(live) + self.gold.value) if 0 <= live < n else None
+        mark = box(self._x(sel) + self.mark.value) if 0 <= sel < n else None
+        for key, i, tw in (("sel", sel, self.mark), ("live", live, self.gold)):
+            if 0 <= i < n:
+                self._seat[key] = (self._names[i], self._x(i) + tw.value)
+        lift = self._lift if self._lift in self._shift and abs(self._shift[self._lift].value) > 0.5 else -1
+        top = self.drag if 0 <= self.drag < n else lift if lift < n else -1  # 拖着的那根（连同它身上的黄块 / 选中块）最后画；拖的时候列表可能重建
+        rest = [i for i in seen if i != top]
+        for i in rest:
+            if rects[i] not in (gold, mark):  # 被整块盖住的不用画，圆角边上也不会透出底色
+                self._strip(p, i, rects[i])
+        self._plates(p, rects, rest, gold if live != top else None, mark if sel != top else None)
+        if top >= 0:
+            up = 1.0 if self.drag >= 0 else min(1.0, abs(self._shift[top].value) / self.pitch())
+            ui_kit.paint_shadow(p, rects[top], tk.R_WALL, 10, round(60 * up), 0)
+            self._strip(p, top, rects[top])
+            self._plates(p, rects, [top], gold if live == top else None, mark if sel == top else None)
+
+    def _plates(self, p: QPainter, rects: dict, rows: list[int], gold: QRectF | None, mark: QRectF | None) -> None:
+        """两块滑动的底：黄 = 正在用，面板色 = 选中。经过谁，谁的图标和字就用这块底上的颜色画。"""
+        def fill(r: QRectF, bg: QColor, ink: QColor, ink2: QColor, inside: QRectF | None = None) -> None:
+            p.save()
+            if inside is not None:
+                p.setClipRect(inside, Qt.IntersectClip)
+            p.setPen(Qt.NoPen)
+            p.setBrush(bg)
+            p.drawRoundedRect(r, tk.R_WALL, tk.R_WALL)
+            p.setClipRect(r, Qt.IntersectClip)
+            for i in rows:
+                if rects[i].intersects(r):
+                    self._content(p, i, rects[i], ink, ink2, bg)
+            p.restore()
+        brand, black = QColor(tk.BRAND), QColor(tk.INK)
+        if gold is not None and gold != mark:
+            fill(gold, brand, black, black)
+        if mark is None:
+            return
+        panel = tk.color("wall_panel")
+        fill(mark, panel, tk.color("wall_ink"), tk.color("wall_ink2"))
+        if gold is not None and gold.intersects(mark):  # 又是正在用、又是选中：黄底 + 面板色的框，和左边的面板连得上
+            fill(gold, brand, black, black, mark)
+            p.setPen(QPen(panel, 4))
+            p.setBrush(Qt.NoBrush)
+            p.drawRoundedRect(mark.adjusted(2, 2, -2, -2), tk.R_WALL - 2, tk.R_WALL - 2)
+        if self._kbd_focus and self.hasFocus() and not self.mark.running():
+            p.setPen(QPen(tk.color("wall_ink") if self.live != self.src.currentRow() else black, 1.5, Qt.DotLine))
+            p.setBrush(Qt.NoBrush)
+            p.drawRoundedRect(mark.adjusted(5, 5, -5, -5), tk.R_WALL - 4, tk.R_WALL - 4)
+
+    def _strip(self, p: QPainter, i: int, r: QRectF) -> None:
+        """一根平常的样子：底色按轮询率分四档。"""
+        rate, born = self.data(i).get("rate") or 0, self._born.get(self._names[i])
+        p.save()
+        if born is not None:
+            p.setOpacity(born.value)
+        p.setPen(Qt.NoPen)
+        bg = tk.color("strip_1" if rate <= 250 else "strip_2" if rate <= 500 else "strip_3" if rate <= 1000 else "strip_4")
+        p.setBrush(bg)
+        p.drawRoundedRect(r, tk.R_WALL, tk.R_WALL)
+        glow = self._glow[i].value if i in self._glow and self.drag < 0 else 0.0
+        if glow > 0:
+            a = p.opacity()
+            p.setOpacity(a * glow)
+            p.setBrush(tk.color("hover"))
+            p.drawRoundedRect(r, tk.R_WALL, tk.R_WALL)
+            p.setOpacity(a)
+        self._content(p, i, r, tk.color("strip_text"), tk.color("strip_text2"), None if glow > 0 or p.opacity() < 1 else bg)
+        p.restore()
+
+    def _moving(self) -> bool:
+        return self.drag >= 0 or any(t.running() for t in (self.mark, self.gold, self.sx, *self._shift.values(), *self._born.values()))
+
+    def _content(self, p: QPainter, i: int, r: QRectF, ink: QColor, ink2: QColor, bg: QColor | None = None) -> None:
+        """图标和字。bg 不空而且正在滑：用拍好的（带不透明底，字的清晰度和停下时一样；圆角那 10 像素没有内容，不拍）。"""
+        if bg is None or not self._fast:
+            self._draw(p, i, r, ink, ink2)
+            return
+        dpr, cut = self.devicePixelRatioF() or 1.0, tk.R_WALL
+        key = (i, ink.rgba(), bg.rgba())
+        pm = self._shots.get(key)
+        if pm is None:
+            img = QImage(round(r.width() * dpr), round((r.height() - 2 * cut) * dpr), QImage.Format_RGB32)
+            img.setDevicePixelRatio(dpr)
+            img.fill(bg)
+            q = QPainter(img)
+            q.setRenderHints(p.renderHints())
+            q.translate(-r.x(), -cut)
+            self._draw(q, i, r, ink, ink2)
+            q.end()
+            pm = self._shots[key] = QPixmap.fromImage(img)
+        p.drawPixmap(QPointF(r.x(), cut), pm)
+
+    def _draw(self, p: QPainter, i: int, r: QRectF, ink: QColor, ink2: QColor) -> None:
+        d = self.data(i)
+        if not d:
+            return
+        rate = d.get("rate") or 0
+        p.save()
+        if d.get("disabled"):
+            p.setOpacity(p.opacity() * 0.5)
+        cx = r.center().x()
+        # 最上面：程序图标（读不到时按用途画个图形）
+        ic = QRectF(cx - 14, r.y() + 20, 28, 28)
+        icons = [APP_ICONS.icon(n) for n in d.get("exes", [])[:4]] if APP_ICONS else []
+        icon = next((x for x in icons if x is not None), None)
+        if icon is not None:
+            icon.paint(p, ic.toRect())
+        else:
+            (d.get("glyph") or FIF.APPLICATION).render(p, ic.adjusted(4, 4, -4, -4), color=ink)
+        # 最下面：轮询率 + 每台设备一行（— 表示这个场景没单独设）
+        fields = [(k, g) for k, g in self.MINI if k in self.fields()]
+        y = r.bottom() - 16 - 24 * len(fields)
+        own = d.get("own", {})
+        for k, g in fields:
+            on = k in own
+            c = ink if on else ink2
+            g.render(p, QRectF(r.x() + 8, y + 3, 14, 14), color=c)
+            f = wall_font(tk.F_CAPTION, self.font())
+            p.setFont(f)
+            p.setPen(c)
+            text = self.mini(k, own[k]) if on else "—"
+            room = r.width() - 27  # 正好放得下四个汉字
+            if QFontMetricsF(f).horizontalAdvance(text) > room:
+                text = re.sub(r"^\d+ ", "", text)  # 「1 日常打字」放不下：名字比编号有用
+            p.drawText(QRectF(r.x() + 25, y, room, 20), Qt.AlignVCenter | Qt.AlignLeft,
+                       QFontMetricsF(f).elidedText(text, Qt.ElideRight, room))
+            y += 24
+        top = r.bottom() - 16 - 24 * len(fields) - 36
+        off = d.get("disabled")
+        p.setFont(wall_font(tk.F_BODY, self.font(), True) if off else tk.numeric_font(tk.F_SUBTITLE, QFont.DemiBold, self.font()))
+        p.setPen(ink)
+        p.drawText(QRectF(r.x(), top, r.width(), 30), Qt.AlignCenter, "已停用" if off else str(rate) if rate else "—")
+        p.setFont(wall_font(tk.F_STRIP, self.font(), True))
+        draw_vertical(p, cx, r.y() + 64, d.get("name", ""), top - r.y() - 76)
+        p.restore()
+
+
+# ============================================================
+#  顶部导航和底栏（代替原来的左侧栏）
+# ============================================================
+class TopNav(QWidget):
+    """标题栏中间的一排页名。"""
+
+    class Tab(QAbstractButton):
+        def __init__(self, text: str, parent) -> None:
+            super().__init__(parent)
+            self.setText(text)
+            self.setAccessibleName(text)
+            self.setCheckable(True)
+            self.setCursor(Qt.PointingHandCursor)
+            self.setFocusPolicy(Qt.TabFocus)
+            self.setFixedSize(math.ceil(QFontMetricsF(wall_font(tk.F_BODY, self.font(), True)).horizontalAdvance(text)) + 32, 40)
+
+        def paintEvent(self, e) -> None:
+            p = QPainter(self)
+            p.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing)
+            on = self.isChecked()
+            p.setFont(wall_font(tk.F_BODY, self.font(), on))
+            p.setPen(tk.color("text" if on or self.underMouse() else "text2"))
+            p.drawText(self.rect(), Qt.AlignCenter, self.text())
+            if self.hasFocus():
+                p.setPen(QPen(tk.color("text3"), 1.5))
+                p.setBrush(Qt.NoBrush)
+                p.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 6, 6)
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.tabs: dict[str, TopNav.Tab] = {}
+        self.bar = Tween(self, 0.0, tk.T_ENTER)   # 当前页下面那条短线离目标还差多远
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+
+    def add(self, key: str, text: str, slot) -> None:
+        t = self.tabs[key] = TopNav.Tab(text, self)
+        t.clicked.connect(lambda _on=False: (self.set_current(key), slot()))
+        self.layout().addWidget(t)
+        self.adjustSize()
+
+    def _center(self) -> float | None:
+        t = next((t for t in self.tabs.values() if t.isChecked()), None)
+        return None if t is None else t.x() + t.width() / 2
+
+    def set_current(self, key: str) -> None:
+        was = self._center()
+        for k, t in self.tabs.items():
+            t.setChecked(k == key)
+        now = self._center()
+        if was is not None and now is not None and was != now:
+            self.bar.to(0.0, start=was + self.bar.value - now)
+        self.update()
+
+    def paintEvent(self, e) -> None:
+        x = self._center()
+        if x is not None:
+            p = QPainter(self)
+            p.setRenderHint(QPainter.Antialiasing)
+            p.setPen(Qt.NoPen)
+            p.setBrush(tk.color("text"))
+            p.drawRoundedRect(QRectF(x + self.bar.value - 9, self.height() - 6, 18, 2.5), 1.2, 1.2)
+
+
+class TitleMark(QWidget):
+    """标题栏左边的 Presto 字标；演示模式后面写明。"""
+
+    def __init__(self, note: str = "", parent=None) -> None:
+        super().__init__(parent)
+        self.note = note
+        self.setAttribute(Qt.WA_TransparentForMouseEvents)  # 按住这里也能拖窗口
+        self.setFixedSize(230, 40)
+        self.setAccessibleName(APP_NAME)
+
+    def paintEvent(self, e) -> None:
+        p = QPainter(self)
+        p.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing)
+        w = paint_wordmark(p, 28, 21, 14, tk.color("text"), QColor(tk.BRAND) if isDarkTheme() else QColor(WM_ACCENT_LIGHT))
+        nav = next((c for c in self.parentWidget().children() if isinstance(c, TopNav)), None) if self.parentWidget() else None
+        if self.note and (nav is None or nav.x() - self.x() > 28 + w + 90):  # 窄窗口里会碰到导航：不写
+            p.setFont(wall_font(tk.F_CAPTION, self.font()))
+            p.setPen(tk.color("text2"))
+            p.drawText(QRectF(28 + w + 12, 0, 120, 42), Qt.AlignVCenter | Qt.AlignLeft, self.note)
+
+
+class StatusDock(QWidget):
+    """底栏：现在用哪个场景、为什么 · 耳机降噪 · 电量 · 固定 / 暂停。每一页都在。
+    接口和原来侧栏的 NavDock 一样（set_state、hits、同名信号），整块自己画、自己判断点击。"""
+    toggle_run = Signal()
+    toggle_pin = Signal()
+    pick_noise = Signal(str)
+    open_battery = Signal()
+    H = 56
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.st: dict = {"running": True, "pinned": False, "can_pin": True, "noise": None, "headset": False,
+                         "has_noise": True, "rows": [], "keys": ""}
+        self.status = self._was = ""
+        self.say = Tween(self, 1.0, tk.T_ENTER)       # 左边那句话换字
+        self.noise_x = Tween(self, 0.0, tk.T_ENTER)   # 降噪选中块滑动
+        self.hits: list[tuple[QRectF, str]] = []
+        self.hover = ""
+        self.reserve = 0       # 状态文字右边给「已保存 / 撤销」留的宽度
+        self.setMouseTracking(True)
+        self.setFixedHeight(self.H)
+
+    NOISE = ("off", "transparency", "anc")
+
+    def set_state(self, st: dict) -> None:
+        was, self.st = self.st, {**self.st, **st}
+        if self.st["noise"] in self.NOISE:
+            i = self.NOISE.index(self.st["noise"])
+            self.noise_x.to(i) if was["noise"] in self.NOISE and was["headset"] else self.noise_x.jump(i)
+        self.update()
+
+    def set_status(self, text: str) -> None:
+        if text != self.status:
+            self._was, self.status = self.status, text
+            self.say.to(1.0, start=0.0) if self._was else self.say.jump(1.0)
+        self.setAccessibleName(text)
+        self.update()
+
+    def status_end(self) -> int:
+        """状态文字到哪里为止（右边接「已保存 / 撤销」）。"""
+        return int(28 + 20 + QFontMetricsF(wall_font(tk.F_BODY, self.font())).horizontalAdvance(self.status)) + 14
+
+    def _button(self, p: QPainter, right: float, text: str, key: str, enabled: bool = True, line: bool = True) -> float:
+        """从右往左排的按钮，返回它的左边。"""
+        w = QFontMetricsF(p.font()).horizontalAdvance(text) + 32
+        r = QRectF(right - w, 10, w, 36)
+        p.setOpacity(1.0 if enabled else 0.45)
+        p.setPen(QPen(tk.color("bar_line"), 1) if line else Qt.NoPen)
+        p.setBrush(tk.color("hover") if self.hover == key and enabled else Qt.NoBrush)
+        p.drawRoundedRect(r.adjusted(.5, .5, -.5, -.5), 18, 18)
+        p.setPen(tk.color("text"))
+        p.drawText(r, Qt.AlignCenter, text)
+        p.setOpacity(1.0)
+        if enabled:
+            self.hits.append((r, key))
+        return r.left()
+
+    def paintEvent(self, e) -> None:
+        p = QPainter(self)
+        p.setRenderHints(QPainter.Antialiasing | QPainter.TextAntialiasing)
+        st, self.hits = self.st, []
+        body = wall_font(tk.F_BODY, self.font())
+        p.setFont(body)
+        x = self._button(p, self.width() - 20, "暂停自动切换" if st["running"] else "恢复自动切换", "run")
+        x = self._button(p, x - 8, "取消固定" if st["pinned"] else "固定当前场景", "pin", st["can_pin"] or st["pinned"])
+        x -= 22
+        fm = QFontMetricsF(body)
+        left = self.status_end() + self.reserve
+        # 电量：平时和文字同色，低电量变红、充电变绿
+        rows = st["rows"][:3]
+        widths = [fm.horizontalAdvance(f"{r['pct']}%") + 22 for r in rows]
+        need = sum(widths) + 18 * max(0, len(rows) - 1)
+        if rows and x - need > left:
+            area = QRectF(x - need - 8, 10, need + 16, 36)
+            if self.hover == "battery":
+                p.setPen(Qt.NoPen)
+                p.setBrush(tk.color("hover"))
+                p.drawRoundedRect(area, 8, 8)
+            bx = x - need
+            for r, w in zip(rows, widths):
+                c = tk.color("bad" if r.get("low") else "ok" if r.get("charging") else "text")
+                if r["icon"] == "mouse":  # 图标集里没有鼠标：画个轮廓
+                    p.setPen(QPen(c, 1.4))
+                    p.setBrush(Qt.NoBrush)
+                    p.drawRoundedRect(QRectF(bx + 3, 21, 9, 14), 4.5, 4.5)
+                    p.drawLine(QPointF(bx + 7.5, 23), QPointF(bx + 7.5, 26))
+                else:
+                    r["icon"].render(p, QRectF(bx, 20, 16, 16), color=c)
+                p.setPen(c)
+                p.drawText(QRectF(bx + 21, 10, w, 36), Qt.AlignVCenter | Qt.AlignLeft, f"{r['pct']}%")
+                bx += w + 18
+            self.hits.append((area, "battery"))
+            x = area.left() - 14
+        # 耳机降噪：三档
+        if st.get("has_noise", True) and x - 170 > left:
+            ok = st["headset"]
+            seg = QRectF(x - 168, 12, 168, 32)
+            p.setOpacity(1.0 if ok else 0.4)
+            p.setPen(Qt.NoPen)
+            p.setBrush(tk.color("strip_2"))
+            p.drawRoundedRect(seg, 8, 8)
+            cap = wall_font(tk.F_CAPTION, self.font())
+            if ok and st["noise"] in self.NOISE:
+                p.setBrush(tk.color("wall_panel"))
+                p.drawRoundedRect(QRectF(seg.left() + 2 + self.noise_x.value * 55, seg.top() + 2, 54, 28), 6, 6)
+            for i, (mode, label) in enumerate((("off", "关闭"), ("transparency", "通透"), ("anc", "降噪"))):
+                b = QRectF(seg.left() + 2 + i * 55, seg.top() + 2, 54, 28)
+                on = ok and st["noise"] == mode
+                if not on and self.hover == "noise:" + mode:
+                    p.setBrush(tk.color("hover"))
+                    p.setPen(Qt.NoPen)
+                    p.drawRoundedRect(b, 6, 6)
+                p.setFont(cap)
+                p.setPen(tk.color("wall_ink" if on else "text"))
+                p.drawText(b, Qt.AlignCenter, label)
+                if ok:
+                    self.hits.append((b, "noise:" + mode))
+            p.setOpacity(1.0)
+            x = seg.left() - 14
+        # 左边：状态点 + 一句话
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(tk.BRAND) if st["running"] else tk.color("text3"))
+        p.drawEllipse(QRectF(28, 24, 9, 9))
+        p.setFont(body)
+        p.setPen(tk.color("text"))
+        room = max(40.0, x - 48 - self.reserve)
+        draw = lambda t: p.drawText(QRectF(48, 10, room, 36), Qt.AlignVCenter | Qt.AlignLeft, fm.elidedText(t, Qt.ElideRight, room))
+        flow_draw(p, self.say.value, 0, tk.RISE, lambda: draw(self.status), lambda: draw(self._was))
+
+    def _hit(self, pos: QPointF) -> str:
+        return next((k for r, k in self.hits if r.contains(pos)), "")
+
+    def mouseMoveEvent(self, e) -> None:
+        h = self._hit(e.position())
+        if h != self.hover:
+            self.hover = h
+            self.setCursor(Qt.PointingHandCursor if h else Qt.ArrowCursor)
+            self.setToolTip("耳机降噪" if h.startswith("noise") else "查看续航" if h == "battery" else "")
+            self.update()
+
+    def leaveEvent(self, e) -> None:
+        self.hover = ""
+        self.update()
+
+    def mouseReleaseEvent(self, e) -> None:
+        if e.button() != Qt.LeftButton:
+            return
+        h = self._hit(e.position())
+        if h == "run":
+            self.toggle_run.emit()
+        elif h == "pin":
+            self.toggle_pin.emit()
+        elif h.startswith("noise:"):
+            self.pick_noise.emit(h[6:])
+        elif h == "battery":
+            self.open_battery.emit()
+
+
 class ScenesPage(QWidget):
     changed = Signal()     # 有未保存修改
     save_requested = Signal()
@@ -14958,72 +15824,58 @@ class ScenesPage(QWidget):
         self.sel = 0
         self._loading = False
 
-        root = QVBoxLayout(self)
-        root.setContentsMargins(tk.PAGE_H, tk.PAGE_TOP, tk.PAGE_H - 8, 16)
-        root.setSpacing(tk.S2)
-        head = QHBoxLayout()
-        head.setSpacing(2)
-        head.addWidget(TitleLabel("场景", self))
-        head.addSpacing(tk.S4)
-        # 命令栏：图标 + 文字（不再是四个看不出意思的纯图标按钮）
-        # 「新建」是下拉：空白场景 / 从正在运行的程序新建 / 最近没配上场景的程序（一键建好名字和进程）
-        self.new_btn = NativeDropDownButton(FIF.ADD, "新建", self)
+        root = QHBoxLayout(self)
+        root.setContentsMargins(20, 0, 20, 0)
+        root.setSpacing(6)
+        # 顶栏右边的「新建」：空白场景 / 从正在运行的程序新建 / 最近没配上场景的程序（主窗口把它放进标题栏）
+        self.new_btn = NativeDropDownButton(FIF.ADD, "新建场景", self)
         self.new_btn.build_menu = self.new_menu
-        head.addWidget(self.new_btn, 0, Qt.AlignVCenter)
-        for icon, text, fn in [(FIF.UP, "上移", lambda: self.move_scene(-1)),
-                               (FIF.DOWN, "下移", lambda: self.move_scene(1))]:
-            b = TransparentPushButton(icon, text, self)
-            b.clicked.connect(fn)
-            head.addWidget(b, 0, Qt.AlignVCenter)
-        head.addStretch()
-        # 改动自动保存并立即生效：这里只显示保存状态
+        # 改动自动保存并立即生效：保存状态和「撤销」显示在底栏（主窗口放过去），平时不占地方
         self.save_state = Badge("自动保存", "neutral", self)
-        head.addWidget(self.save_state, 0, Qt.AlignVCenter)
-        # 保存后显示一会儿：撤销上一次自动保存的改动（可以连点，一步一步往回撤）
+        self.save_state.hide()
         self.undo_btn = TransparentPushButton(FIF.RETURN, "撤销", self)
         self.undo_btn.clicked.connect(app.undo_scenes)
         self.undo_btn.hide()
-        head.addWidget(self.undo_btn, 0, Qt.AlignVCenter)
-        root.addLayout(head)
-        intro = caption("从上往下，先命中的生效 · 都不中用「默认」", self)
-        intro.setWordWrap(True)
-        root.addWidget(intro)
-        root.addSpacing(tk.S2)
 
-        body = QHBoxLayout()
-        body.setSpacing(tk.S6)
-        root.addLayout(body, 1)
-        self.workspace = body
-        self._compact_editor = None
-
-        # 左：场景列表（匹配顺序）
-        self.list = SceneList(self)  # 上下拖排序、左滑露出「复制 / 删除」
-        self.list.movable = self._row_movable
-        self.list.removed.connect(self.remove_scene)
-        self.list.moved.connect(self.reorder_scene)
-        self.list.copied.connect(self.copy_scene)
-        self.list.setFixedWidth(tk.SCENE_LIST_W)
-        self.list.setIconSize(QSize(44, 28))
+        # 场景数据表：不显示，竖条照着它画（匹配顺序 = 从左到右）
+        self.list = ListWidget(self)
         self.list_delegate = _make_scene_delegate()(self.list)
-        self.list.setItemDelegate(self.list_delegate)
-        self.list.setUniformItemSizes(False)
-        self.list_slide = SelectionSlide(self.list, self.list_delegate)  # 换场景：选中块滑过去
+        self.list.hide()
         self.list.currentRowChanged.connect(self._on_row)
         qconfig.themeChangedFinished.connect(self._restyle_icons)
-        self.list_box = QWidget(self)
-        self.list_box.setFixedWidth(tk.SCENE_LIST_W)
-        lb = QVBoxLayout(self.list_box)
-        lb.setContentsMargins(0, 0, 0, 0)
-        lb.setSpacing(tk.S2)
-        lb.addWidget(self.list, 1)
-        self.list_hint = caption("拖动排序 · 左滑复制 / 删除", self.list_box)
-        self.list_hint.setTextColor(tk.color("text3", dark=False), tk.color("text3", dark=True))
-        self.list_hint.setAlignment(Qt.AlignHCenter)
-        lb.addWidget(self.list_hint)
-        body.addWidget(self.list_box)
 
-        # 右：编辑器
-        sa = ScrollArea(self)
+        # 左：固定面板。两页：概况（常用设置直接改）/ 全部设置
+        self.left = QWidget(self)
+        lw = QVBoxLayout(self.left)
+        lw.setContentsMargins(0, 0, 0, 0)
+        lw.setSpacing(0)
+        self.panel = ScenePanel(self.left)
+        self.panel.use_scene.connect(lambda: app._pin(self._row_name(self.sel)))
+        self.panel.open_all.connect(self.show_all)
+        self.panel.edited.connect(self._quick_edit)
+        lw.addWidget(self.panel, 1)
+        self.full = FullPanel(self.left)
+        fl = QVBoxLayout(self.full)
+        fl.setContentsMargins(ScenePanel.PAD, 122, 10, 12)
+        fl.setSpacing(0)
+        self.back_btn = self.full.back_btn
+        self.back_btn.clicked.connect(self.show_brief)
+        self.full.hide()
+        lw.addWidget(self.full, 1)
+        root.addWidget(self.left)
+
+        # 右：可以滑动的竖条
+        self.strips = SceneStrips(self.list, self.list_delegate.ROLE, self)
+        self.strips.movable = self._row_movable
+        self.strips.mini = self._mini_text
+        self.strips.fields = self._mini_fields
+        self.strips.moved.connect(self.reorder_scene)
+        self.strips.remove.connect(self.remove_scene)
+        self.strips.menu_at.connect(self._strip_menu)
+        root.addWidget(self.strips, 1)
+
+        # 全部设置
+        sa = ScrollArea(self.full)
         self.editor_scroll = sa
         sa.setWidgetResizable(True)
         sa.setStyleSheet("QScrollArea{background:transparent;border:none}#ed{background:transparent}")
@@ -15031,9 +15883,10 @@ class ScenesPage(QWidget):
         ed.setObjectName("ed")
         sa.setWidget(ed)
         el = QVBoxLayout(ed)
-        el.setContentsMargins(0, 0, 12, 12)
+        el.setContentsMargins(0, 0, 16, 12)
         el.setSpacing(tk.GROUP_GAP)
-        body.addWidget(sa, 1)
+        fl.addWidget(sa, 1)
+        self._wall_timer = QTimer(self, singleShot=True, interval=0, timeout=self._fill_wall)
 
         def header(text: str, hint: str = "") -> StrongBodyLabel:
             h = StrongBodyLabel(ed)
@@ -15099,21 +15952,6 @@ class ScenesPage(QWidget):
         self.auto_sw.checkedChanged.connect(self._auto_toggled)
         al.addWidget(self.auto_sw, 0, Qt.AlignVCenter)
         el.addWidget(self.auto_tip)
-        self.summary = QWidget(ed)
-        sl = QHBoxLayout(self.summary)
-        sl.setContentsMargins(4, tk.S3, 0, 0)
-        sl.setSpacing(tk.S2)
-        self.summary_lead = caption("", self.summary)
-        self.summary_lead.setContentsMargins(0, 5, 0, 0)
-        sl.addWidget(self.summary_lead, 0, Qt.AlignTop)
-        self.summary_host = QWidget(self.summary)
-        self.summary_flow = FlowLayout(self.summary_host, needAni=False)
-        self.summary_flow.setContentsMargins(0, 0, 0, 0)
-        self.summary_flow.setHorizontalSpacing(6)
-        self.summary_flow.setVerticalSpacing(6)
-        sl.addWidget(self.summary_host, 1)
-        el.addWidget(self.summary)
-
         # 匹配程序：场景最核心的设置，放在最前面（新建场景不用滚到底）
         self.h_match = header("匹配程序")
         self.match = SimpleCardWidget(ed)
@@ -15181,7 +16019,7 @@ class ScenesPage(QWidget):
         card_badges(self.c_regex).set([("可选", "neutral"), ("正则表达式", "neutral")])
         el.addWidget(self.c_regex)
 
-        header("鼠标")
+        self.h_mouse = header("鼠标")
 
         self.seg = SegmentedWidget(ed)
         for r in RATES:
@@ -15276,7 +16114,7 @@ class ScenesPage(QWidget):
         self._pad_dev: list = [("正在读取…", "neutral")]
         el.addWidget(self.c_pad)
         app.ctl.gamepad_info.connect(self._on_pad_info)
-        header("输入法", "切到窗口时切一次，之后手动换的不抢回")
+        self.h_ime = header("输入法", "切到窗口时切一次，之后手动换的不抢回")
         self.ime = ComboBox(ed)
         self.ime.addItems(["不修改", "中文", "英文", "美式键盘"])
         self.ime.setFixedWidth(120)
@@ -15286,7 +16124,7 @@ class ScenesPage(QWidget):
                               "美式键盘：切成 ENG 布局，打游戏时按键不会冒出候选框；离开场景换回原来的输入法")
         self.b_ime = card_badges(self.c_ime)
         el.addWidget(self.c_ime)
-        header("耳机与音频")
+        self.h_audio = header("耳机与音频")
 
         self.noise = ComboBox(ed)
         self.noise.addItems(["不修改", "关闭", "通透", "主动降噪"])
@@ -15301,6 +16139,7 @@ class ScenesPage(QWidget):
         self.sonar_card.edited.connect(lambda v: self._edit("sonar_configs", v))
         self.sonar_card.auto_edited.connect(lambda v: self._edit("sonar_auto_match", True if v else None))
         self.sonar_card.configs_loaded.connect(lambda: self._fill_procs() if self.sel else None)
+        self.sonar_card.configs_loaded.connect(self._wall_soon)
         app.ctl.headset_info.connect(lambda info: self.sonar_card.set_current(info.get("sonar")))
         self.icons_found.connect(lambda: self._fill_procs() if self.sel else None)
         el.addWidget(self.sonar_card)
@@ -15341,49 +16180,196 @@ class ScenesPage(QWidget):
         el.addWidget(self.ptr_body)
         el.addStretch()
 
+        plain_rows(ed)
+
         self.recent_exe = ""
         app.ctl.foreground.connect(self._on_foreground)
-        QTimer.singleShot(0, self._adapt_workspace)
+        app.devices.changed.connect(self._wall_soon)  # 设备读数 / 产品图到了
+
+    def showEvent(self, e) -> None:
+        super().showEvent(e)
+        self.sonar_card.load()  # 卡片在「全部设置」里、平时不显示：进场景页就读一次配置列表
+        self._wall_soon()
+
+    PANEL_W = 660           # 设计稿的宽度：默认窗口右边正好露出 6 根半竖条
+    PANEL_MIN = 500
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        if hasattr(self, "editor_scroll"):
-            self._adapt_workspace()
+        self._fit_width()
 
-    def _adapt_workspace(self):
-        margins = self.layout().contentsMargins()
-        available = self.width() - margins.left() - margins.right()
-        editor_min = self.editor_scroll.widget().minimumSizeHint().width() + tk.S4
-        compact = available < tk.SCENE_LIST_W + tk.S6 + editor_min
-        if compact:
-            columns = max(1, (available - tk.S4) // tk.SCENE_LIST_W)
-            rows = min(2, max(1, (self.list.count() + columns - 1) // columns))
-            self.list.setFixedHeight(rows * 60 + tk.S3)
-        if compact == self._compact_editor:
+    def _fit_width(self) -> None:
+        room = self.width() - 46
+        pitch = SceneStrips.W + SceneStrips.GAP
+        # 右边总是露出半根，一看就知道还有；窄窗口先缩面板，最少留两根半
+        w = max(self.PANEL_MIN, min(self.PANEL_W, room - int(2.5 * pitch)))
+        n = max(0, (room - w - pitch // 2) // pitch)
+        w = min(self.PANEL_W + pitch // 2, max(w, room - n * pitch - pitch // 2))
+        all_strips = self.list.count() * pitch - SceneStrips.GAP
+        if room - all_strips > w:  # 竖条全放得下：多出来的宽度给面板，右边不留空
+            w = room - all_strips
+        alone = False
+        if not self.full.isHidden():  # 逐项设置比概况宽：窄窗口里放不下就占满整行，竖条先让位（点「返回」又出来）
+            need = self.editor_scroll.widget().minimumSizeHint().width() + ScenePanel.PAD + 14
+            alone = need > w and room - need < 1.5 * pitch
+            w = self.width() - 40 if alone else max(w, need)
+        self.strips.setVisible(not alone)
+        self.left.setFixedWidth(w)
+
+    # ---- 固定面板和竖条 ----
+    def _wall_soon(self) -> None:
+        """同一轮里改了好几处只重画一次。"""
+        if hasattr(self, "_wall_timer"):
+            self._wall_timer.start()
+
+    def _fill_wall(self) -> None:
+        if not hasattr(self, "sel") or not self.list.count() or self.sel >= self.list.count():
             return
-        self._compact_editor = compact
-        self.workspace.setDirection(QBoxLayout.TopToBottom if compact else QBoxLayout.LeftToRight)
-        self.list.set_gestures(not compact)  # 窄窗口里列表横着排：不提供拖动
-        self.list_hint.setVisible(not compact)
-        if compact:
-            self.list_box.setMinimumWidth(0)
-            self.list_box.setMaximumWidth(16777215)
-            self.list.setMinimumWidth(0)
-            self.list.setMaximumWidth(16777215)
-            self.list.setFlow(QListView.LeftToRight)
-            self.list.setWrapping(True)
-            self.list.setResizeMode(QListView.Adjust)
-            self.list.setGridSize(QSize(tk.SCENE_LIST_W, 60))
+        i, s, auto = self.sel, self.scene(self.sel), self._is_auto()
+        name = self._row_name(i)
+        was = getattr(self, "_wall_row", i)  # 选了右边的场景：内容从右边过来；左边的反过来
+        turn, self._wall_row = (i > was) - (i < was), i
+        self.full.set_name(name, turn)
+        self.panel.set_scene({
+            "name": name, "live": self.active_name is not None and name == self.active_name,
+            "can_use": not auto, "match": bool(i) and not auto, "disabled": bool(i and not auto and s.get("disabled")),
+            "apps": "没配上任何场景时用这一套，其他场景没设的也跟着它" if i == 0 else
+                    ("自动识别没配上场景的游戏" if s.get("enabled", True) else "自动识别已关闭") if auto else
+                    proc_summary(s.get("processes", []), s.get("title_regex", ""))}, self.wall_specs(), turn)
+
+    def _named(self, names: list[str], n) -> str:
+        """「4 Game」：配置号 + 名字；没名字时「配置 4」。"""
+        nm = names[n - 1] if isinstance(n, int) and 1 <= n <= len(names) else ""
+        return f"{n} {nm}" if nm else f"配置 {n}"
+
+    def wall_specs(self) -> list[dict]:
+        """面板上的格子：只放这台电脑上有的设备。没单独设置的显示默认场景的值，变淡。"""
+        s, d, base = self.scene(self.sel), self.raw["default"], self.sel == 0
+        shown = getattr(self.app, "device_shown", lambda _k: True)
+        dev = {x["key"].split(":")[0]: x for x in self.app.devices.specs()}
+        am = self.app.devices.active_mouse()
+        mouse = next((x for x in self.app.devices.specs() if am is not None and x["key"] == f"mouse:{am.key}"), dev.get("mouse"))
+        out = []
+
+        def cell(key, field, label, title, art=None, glyph=None, fmt=str, options=(), more="", follow=True) -> None:
+            own = field in s
+            v = s.get(field, d.get(field))
+            out.append({"key": key, "field": field, "label": label, "title": title, "art": art, "glyph": glyph,
+                        "own": own, "inherits": not base, "value": fmt(v) if v is not None else "不修改", "options": list(options),
+                        "current": s.get(field) if own else None, "more": more,
+                        "follow": ("" if not follow else "改成不修改" if base else "改成跟随默认"),
+                        "idle": "不修改" if base or v is None else "正在跟随默认"})
+
+        rates = self.app.rate_choices() if hasattr(self.app, "rate_choices") else RATES
+        rates = sorted(set(rates) | ({s["polling_rate"]} if s.get("polling_rate") else set()))
+        cell("mouse", "polling_rate", mouse["short"] if mouse else "鼠标", "鼠标轮询率", ("mouse", mouse["stem"]) if mouse else ("mouse", "mouse"),
+             fmt=lambda v: f"{v} Hz", options=[(str(r), r) for r in rates], follow=not base)
+        if shown("headset"):
+            cell("headset", "noise_mode", "Arctis", "耳机降噪", ("headset", "headset"), fmt=lambda v: NOISE_NAMES.get(v, str(v)),
+                 options=[(t, k) for k, t in NOISE_NAMES.items()])
+        if shown("flydigi"):
+            cell("pad", "pad_profile", dev["gamepad"]["short"] if "gamepad" in dev else "手柄", "手柄板载配置", ("gamepad", "gamepad"),
+                 fmt=lambda v: self._named(self._pad_names, v),
+                 options=[(self._named(self._pad_names, n + 1), n + 1) for n in range(len(self._pad_names))])
+        mic_own = [k for k in core.MIC_KEYS if k in s]
+        if "mic" in dev or mic_own:
+            bits = mic_setting_bits(s) if mic_own else mic_setting_bits(d)
+            text = (bits[0].removeprefix("增益 ") if bits else "不修改") + (f" 等 {len(bits)} 项" if len(bits) > 1 else "")
+            out.append({"key": "mic", "field": "", "label": "MV7+", "title": "麦克风：" + ("、".join(bits) if bits else "不修改"),
+                        "art": ("mic", "mic"), "glyph": None, "own": bool(mic_own), "inherits": not base, "value": text, "options": [], "current": None,
+                        "more": "逐项设置", "follow": "" if base else "改成跟随全局", "idle": "" if base else "正在跟随全局"})
+        if shown("keyboard"):
+            cell("kb", "keyboard_profile", "八宝 60 HE", "八宝 60 HE 板载配置", ("keyboard", "keyboard"),
+                 fmt=lambda v: self._named(self._kb_names, v), options=[(self._named(self._kb_names, n), n) for n in range(1, 5)])
+        if shown("rakka"):
+            cell("rk", "rakka_profile", "Rakka 60", "Rakka 60 Atlas 板载配置", ("keyboard", "rakka"),
+                 fmt=lambda v: self._named(self._rk_names, v), options=[(self._named(self._rk_names, n), n) for n in range(1, 7)])
+        ime = s.get("ime_mode", d.get("ime_mode"))
+        cell("ime", "ime_mode", "输入法", "切到这个场景的程序时，输入法换成", glyph={"zh": "中", "en": "英", "us": "A"}.get(ime, FIF.LANGUAGE),
+             fmt=lambda v: IME_NAMES.get(v, str(v)), options=[(t, k) for k, t in IME_NAMES.items()])
+        sk = ("sonar_auto_match", "sonar_configs", "sonar_by_process")
+        if self.sonar_card.configs or any(k in s or k in d for k in sk):
+            own = any(k in s for k in sk)
+            src = s if own else d
+            text = ("自动匹配" if src.get("sonar_auto_match") else f"{len(src['sonar_configs'])} 个通道" if src.get("sonar_configs")
+                    else "按程序" if src.get("sonar_by_process") else "不修改")
+            out.append({"key": "sonar", "field": "sonar_auto_match", "label": "Sonar", "title": "Sonar 音频配置", "art": None,
+                        "glyph": FIF.MUSIC, "own": own, "inherits": not base, "value": text, "options": [("游戏通道按游戏自动匹配", True)],
+                        "current": True if s.get("sonar_auto_match") else None, "more": "选择配置",
+                        "follow": "改成不修改" if base else "改成跟随默认", "idle": "不修改" if base or text == "不修改" else "正在跟随默认"})
+        return out
+
+    def _quick_edit(self, key: str, value) -> None:
+        """面板里点了一个选项（None = 跟随默认）。走原来的保存流程：自动保存、能撤销。"""
+        s = self.scene(self.sel)
+        if value is None and key in ("mic", "sonar"):
+            for k in (core.MIC_KEYS if key == "mic" else ("sonar_auto_match", "sonar_configs", "sonar_by_process")):
+                s.pop(k, None)
+            self._update_item()
+            self.changed.emit()
         else:
-            self.list_box.setFixedWidth(tk.SCENE_LIST_W)
-            self.list.setFixedWidth(tk.SCENE_LIST_W)
-            self.list.setMinimumHeight(0)
-            self.list.setMaximumHeight(16777215)
-            self.list.setFlow(QListView.TopToBottom)
-            self.list.setWrapping(False)
-            self.list.setGridSize(QSize())
-        self.list_delegate.compact = compact
-        self.list.doItemsLayout()
+            spec = next((x for x in self.wall_specs() if x["key"] == key), None)
+            if spec is None or (value is not None and spec["own"] and s.get(spec["field"]) == value):
+                return
+            self._edit(spec["field"], value)
+        self.load(self.sel)  # 「全部设置」里的控件跟着变
+
+    def show_brief(self) -> None:
+        shot = FadeOver.take(self.left) if self.full.isVisible() else None
+        self.full.hide()
+        self.panel.show()
+        self._fit_width()
+        self._wall_soon()
+        if shot is not None:
+            FadeOver(self.left, shot, plate=tk.color("wall_panel"), keep=78)
+
+    def show_all(self, part: str = "") -> None:
+        """打开「全部设置」，滚到 part 那一块。"""
+        shot = FadeOver.take(self.left) if self.panel.isVisible() else None
+        self.panel.hide()
+        self.full.show()
+        self._fit_width()
+        if part == "mic" and not self.mic_x.expanded:
+            self.mic_x.toggle()
+        target = {"match": self.h_match, "mic": self.mic_h, "sonar": self.sonar_card}.get(part)
+
+        def go() -> None:
+            bar = self.editor_scroll.verticalScrollBar()
+            bar.setValue(0 if target is None else target.mapTo(self.editor_scroll.widget(), QPoint(0, 0)).y())
+        QTimer.singleShot(0, go)
+        if shot is not None and hasattr(self.app, "reveal_page"):  # 概况淡掉，设置行依次飞入；名字在原位不动
+            self.app.reveal_page(self, parts=(self.editor_scroll.viewport(), self.editor_scroll.widget().layout()))
+            FadeOver(self.left, shot, quick=True)
+
+    def _mini_fields(self) -> list[str]:
+        shown = getattr(self.app, "device_shown", lambda _k: True)
+        need = {"noise_mode": "headset", "pad_profile": "flydigi", "keyboard_profile": "keyboard", "rakka_profile": "rakka"}
+        return [k for k, _i in SceneStrips.MINI if k not in need or shown(need[k])]
+
+    def _mini_text(self, key: str, v) -> str:
+        if key == "noise_mode":
+            return {"anc": "降噪"}.get(v, NOISE_NAMES.get(v, str(v)))
+        if key == "ime_mode":
+            return {"us": "美式"}.get(v, IME_NAMES.get(v, str(v)))
+        names = {"pad_profile": self._pad_names, "keyboard_profile": self._kb_names, "rakka_profile": self._rk_names}[key]
+        return self._named(names, v).replace("配置 ", "")
+
+    def _strip_menu(self, row: int, at: QPoint) -> None:
+        menu = TrayMenu("", self)
+        name = self._row_name(row)
+        if row != self.auto_row():
+            a = menu.add(FIF.PLAY, "切到这个场景", lambda: self.app._pin(name))
+            a.setEnabled(name != self.active_name)
+        if self._row_movable(row):
+            off = self.scene(row).get("disabled")
+            menu.add(FIF.COPY, "复制", lambda: self.copy_scene(row))
+            menu.add(FIF.PLAY if off else FIF.PAUSE, "启用" if off else "停用", lambda: self.set_scene_value(row, "disabled", None if off else True))
+            menu.addSeparator()
+            for text, icon, to in (("往前移", FIF.UP, row - 1), ("往后移", FIF.DOWN, row + 1)):
+                menu.add(icon, text, lambda _c=False, to=to: self.reorder_scene(row, to)).setEnabled(self._row_movable(to))
+            menu.addSeparator()
+            menu.add(FIF.DELETE, "删除", lambda: self.remove_scene(row))
+        menu.exec(at)
 
     # ---- 数据 ----
     @property
@@ -15411,7 +16397,7 @@ class ScenesPage(QWidget):
         else:
             ag["enabled"] = False
         self._update_item()
-        self._update_summary()
+        self._update_badges()
         self.changed.emit()
 
     def _fill_auto_tip(self) -> None:
@@ -15450,7 +16436,7 @@ class ScenesPage(QWidget):
         self._loading = False
         self.list.setCurrentRow(self.sel if keep is None else keep)
         self.load(self.list.currentRow())
-        self._adapt_workspace()
+        self._fit_width()
 
     def _update_item(self) -> None:
         s = self.scene(self.sel)
@@ -15477,8 +16463,10 @@ class ScenesPage(QWidget):
         it.setToolTip("\n".join([name, procs] + tags))
         it.setData(self.list_delegate.ROLE, {
             "name": name, "procs": procs, "tags": tags, "selected": i == self.sel,
-            "active": active, "disabled": disabled,
-            "icon": scene_icon([] if i == 0 or auto else s.get("processes", []), r, FIF.GAME if auto else None)})
+            "active": active, "disabled": disabled, "rate": r, "own": {k: v for k, v in s.items() if k in core.SETTING_KEYS},
+            "exes": [] if i == 0 or auto else s.get("processes", []),
+            "glyph": FIF.HOME if i == 0 else FIF.GAME if auto else scene_glyph(s.get("processes", []))})
+        self._wall_soon()
 
     def set_scene_value(self, i: int, key: str, value) -> None:
         """别的页面（键盘详情「用于…」）改某个场景的一项：value 为 None = 去掉（跟随默认 / 不修改）。自动保存、能撤销。"""
@@ -15499,7 +16487,6 @@ class ScenesPage(QWidget):
         self.active_name = name
         for i in range(self.list.count()):
             self._fill_item(self.list.item(i), i, self._row_name(i), self.scene(i))
-        self.list.viewport().update()
 
     def _restyle_icons(self) -> None:
         """场景图标是按当时的主题画好的位图；切换浅色 / 深色后重画，否则占位图标颜色不对、显得发暗。"""
@@ -15509,11 +16496,13 @@ class ScenesPage(QWidget):
 
     def _on_row(self, row: int) -> None:
         if not self._loading and row >= 0:
-            changed = row != self.sel
+            # 「全部设置」里换场景：行的位置都一样，旧的淡成新的——没变的行看着不动，只有变了的值在换
+            if hasattr(self.app, "stop_reveal"):
+                self.app.stop_reveal()  # 刚打开、还在飞入就换场景：飞的是上一个场景的截图，直接结束
+            shot = FadeOver.take(self.editor_scroll, tk.color("full_panel")) if row != self.sel and self.full.isVisible() else None
             self.load(row)
-            if changed and self.isVisible() and hasattr(self.app, "reveal_page"):
-                ed = self.editor_scroll.widget()  # 换场景：右边的设置卡依次飞入
-                self.app.reveal_page(self, parts=(self.editor_scroll.viewport(), ed.layout()))
+            if shot is not None:
+                FadeOver(self.editor_scroll, shot)
 
     def load(self, i: int) -> None:
         if i < 0:
@@ -15526,8 +16515,13 @@ class ScenesPage(QWidget):
         auto = i == self.auto_row()
         self.c_name.setVisible(i != 0 and not auto)
         self.name.setText(s.get("name", ""))
+        self.name.setCursorPosition(0)  # 名字比输入框长时从头显示
         self.enable_sw.setChecked(not s.get("disabled"))
-        self.seg.setCurrentItem(str(int(eff.get("polling_rate", 1000))))
+        rate = str(int(eff.get("polling_rate", 1000)))
+        if rate != self.seg.currentRouteKey():
+            self.seg.setCurrentItem(rate)
+            self.seg.slideAni.stop()  # 换场景不滑：入场动画会把滑到一半的画面拍下来，看着像设错了
+            self.seg.slideAni.setValue(1.0)
         self.dpi_sw.setChecked("dpi" in s)
         self.dpi_box.setValue(int(eff.get("dpi", 800)))
         self.dpi_box.setEnabled(self.dpi_sw.isChecked())
@@ -15567,7 +16561,7 @@ class ScenesPage(QWidget):
             self._fill_auto_tip()
         self._loading = False
         self.refresh_devices()
-        self._update_summary()
+        self._update_badges()
         self._restyle_icons()  # 选中项名称加粗
 
     def refresh_devices(self) -> None:
@@ -15587,23 +16581,6 @@ class ScenesPage(QWidget):
         for key, item in self.seg.items.items():
             item.setVisible(int(key) in choices or item is cur)
 
-    def _update_summary(self) -> None:
-        if not hasattr(self, "summary_flow"):
-            return
-        s = self.scene(self.sel)
-        own = {k: v for k, v in s.items() if k in core.SETTING_KEYS}
-        items = describe_settings(own, self._kb_names, self._rk_names)
-        self.summary_flow.removeAllWidgets()
-        for w in self.summary_host.findChildren(Chip):
-            w.deleteLater()
-        for t in items:
-            self.summary_flow.addWidget(Chip(t, self.summary_host))
-        inherit = "" if self.sel == 0 else "；没设置的跟随「默认」"
-        self.summary_lead.setText(f"本场景设置了 {len(items)} 项{inherit}" if items else
-                                  "本场景还没有设置任何项" + ("，全部跟随「默认」" if self.sel else ""))
-        self.summary_host.setVisible(bool(items))
-        self._update_badges()
-
     def _edit(self, key: str, value) -> None:
         if self._loading:
             return
@@ -15620,7 +16597,7 @@ class ScenesPage(QWidget):
             self.refresh(0)      # 其他场景可能继承默认轮询率
         else:
             self._update_item()
-        self._update_summary()
+        self._update_badges()
         self.changed.emit()
 
     def _fill_kb_names(self) -> None:
@@ -15681,7 +16658,7 @@ class ScenesPage(QWidget):
                 self._pad_names = names
                 self._fill_pad_names()
                 self._restyle_icons()
-                self._update_summary()
+                self._update_badges()
         self._update_badges()
 
     def _on_rakka_info(self, info: dict) -> None:
@@ -15692,7 +16669,7 @@ class ScenesPage(QWidget):
             self._rk_names = (list(names) + [""] * 6)[:6]
             self._fill_rk_names()
             self._restyle_icons()
-            self._update_summary()
+            self._update_badges()
 
     @staticmethod
     def _kb_state(info: dict) -> list:
@@ -15818,7 +16795,7 @@ class ScenesPage(QWidget):
             self._kb_names = list(names)
             self._fill_kb_names()
             self._restyle_icons()
-            self._update_summary()
+            self._update_badges()
 
     def _dpi_changed(self) -> None:
         on = self.dpi_sw.isChecked()
@@ -15942,6 +16919,7 @@ class ScenesPage(QWidget):
         scenes.append({"name": f"新场景 {len(scenes) + 1}", "processes": [], "polling_rate": 1000})
         self.refresh(len(scenes))
         self.changed.emit()
+        self.show_all()  # 空白场景先起名、加程序
         self.name.setFocus()
         self.name.selectAll()
 
@@ -16175,7 +17153,7 @@ class DiagnosticsDialog(MessageBoxBase):
 
 class SettingsPage(Page):
     def __init__(self, app: "MainWindow", parent=None) -> None:
-        super().__init__("settings", "设置", "", parent)
+        super().__init__("settings", "设置", f"{APP_NAME} {VERSION} · 改了自动保存", parent)
         self.app = app
         ui = app.ui
 
@@ -16458,6 +17436,8 @@ class SettingsPage(Page):
         self.columns.right_box.addWidget(g4)
         self.columns.right_box.addStretch()
         self.vbox.addStretch()
+        self.columns.box.setSpacing(tk.S8)
+        plain_rows(self.view)
 
     def _update_clicked(self) -> None:
         st = self.app.update_state
@@ -16751,6 +17731,7 @@ def trim_icon(pm: QPixmap, size: int = 64) -> QPixmap:
     img = pm.toImage()
     if img.isNull() or not img.hasAlphaChannel():
         return pm
+    img.setDevicePixelRatio(1)  # 高分屏给的图带像素比（256 像素当 64 用 = 4 倍）：不归一的话画回去只剩四分之一、挤在左上角
     box = QRegion(QBitmap.fromImage(img.createAlphaMask())).boundingRect()
     if box.isEmpty() or box.width() * box.height() >= 0.6 * img.width() * img.height():
         return pm
@@ -16799,6 +17780,22 @@ class ElidedCaption(CaptionLabel):
         self.setText(self.fontMetrics().elidedText(self.full, Qt.ElideMiddle, self.width()))
 
 
+class ElidedName(BodyLabel):
+    """程序名：放不下时中间省略，完整名字放在 tooltip。"""
+
+    def __init__(self, text: str, parent=None) -> None:
+        super().__init__(text, parent)
+        self.full = text
+        self.setMinimumWidth(40)
+
+    def resizeEvent(self, e) -> None:
+        super().resizeEvent(e)
+        t = self.fontMetrics().elidedText(self.full, Qt.ElideMiddle, self.width())
+        if t != self.text():
+            self.setText(t)
+            self.setToolTip("" if t == self.full else self.full)
+
+
 class ProcRow(QWidget):
     removed = Signal(str)
     sonar_changed = Signal(str, object)   # 进程名, 配置 ID 或 None
@@ -16815,7 +17812,7 @@ class ProcRow(QWidget):
         col = QVBoxLayout()
         col.setSpacing(0)
         col.addStretch()
-        col.addWidget(BodyLabel(name, self))
+        col.addWidget(ElidedName(name, self))
         if path:
             col.addWidget(ElidedCaption(path, self))
         col.addStretch()
@@ -16891,6 +17888,7 @@ class UpdateBridge(QObject):
 
 
 class MainWindow(FluentWindow):
+    TITLE_X = 0  # 没有侧栏：标题栏占满整行
     _raw_cb = None  # 必须是类属性：Windows 在 __init__ 期间就会调用 nativeEvent
     def __init__(self, demo: bool) -> None:
         install_brand_theme()  # 品牌黄主题色，要在建控件之前
@@ -16938,34 +17936,42 @@ class MainWindow(FluentWindow):
         self.scenes = ScenesPage(self, self)
         self.settings = SettingsPage(self, self)
         self.battery = BatteryPage(self, self)  # 续航：所有设备的电量、每日使用、续航对比
-        # 导航：照 Win11「设置」，窗口够宽时展开显示文字，顶部是正在用的鼠标
-        nav = self.navigationInterface
-        self.nav_header = NavHeader()
-        nav.addWidget("navHeader", self.nav_header, lambda: self.switchTo(self.home),
-                      NavigationItemPosition.TOP)
-        self.addSubInterface(self.home, FIF.HOME, "概览")
-        self.addSubInterface(self.scenes, FIF.GAME, "场景")
-        self.addSubInterface(self.devices, FIF.IOT, "设备")
-        self.addSubInterface(self.battery, FIF.STOP_WATCH, "续航")
-        # 底部状态坞：快捷控制 + 电量（在「设置」上面）
-        self.nav_dock = NavDock()
-        nav.addWidget("navDock", self.nav_dock, None, NavigationItemPosition.BOTTOM)
+        # 导航在标题栏中间，底栏放状态和快捷控制（2026-12-24：左侧栏去掉，宽度全给内容）。
+        # 界面库的侧栏对象还在（换页历史、当前页记在它那里），只是不显示。
+        self.navigationInterface.hide()
+        self.top_nav = TopNav(self.titleBar)
+        for page, icon, text in ((self.scenes, FIF.GAME, "场景"), (self.home, FIF.HOME, "概览"), (self.devices, FIF.IOT, "设备"),
+                                 (self.battery, FIF.STOP_WATCH, "续航"), (self.settings, FIF.SETTING, "设置")):
+            self.addSubInterface(page, icon, text)
+            self.top_nav.add(page.objectName(), text, lambda page=page: self.switchTo(page))
+        self.titleBar.setFixedHeight(56)
+        self.titleBar.iconLabel.hide()
+        self.titleBar.titleLabel.hide()
+        self.title_mark = TitleMark("演示模式" if demo else "", self.titleBar)
+        self.title_mark.move(0, 8)
+        self.scenes.new_btn.setParent(self.titleBar)
+        self.top_nav.set_current(self.stackedWidget.currentWidget().objectName())
+        self.stackedWidget.flat = True
+        self.widgetLayout.setDirection(QBoxLayout.TopToBottom)
+        self.widgetLayout.setContentsMargins(0, 56, 0, 0)
+        self.widgetLayout.setSpacing(0)
+        self.nav_dock = StatusDock(self)
+        self.widgetLayout.addWidget(self.nav_dock)
         self.nav_dock.toggle_run.connect(self._dock_toggle_run)
         self.nav_dock.toggle_pin.connect(self._dock_toggle_pin)
         self.nav_dock.pick_noise.connect(self._dock_noise)
         self.nav_dock.open_battery.connect(self.open_battery)
-        self.addSubInterface(self.settings, FIF.SETTING, "设置", NavigationItemPosition.BOTTOM)
+        for w in (self.scenes.save_state, self.scenes.undo_btn):  # 改场景后的「已保存 / 撤销」接在状态文字后面
+            w.setParent(self.nav_dock)
+            w.installEventFilter(self)
+            w.hide()
+        self._saved_hide = QTimer(self, singleShot=True, timeout=self.scenes.save_state.hide)
         self._dock_timer = QTimer(self, interval=2000, timeout=self.refresh_dock)  # 窗口开着时刷新电量 / 降噪档
         self._dock_timer.start()
-        self.ctl.running_changed.connect(lambda _on: self.refresh_dock())
-        nav.setExpandWidth(tk.NAV_EXPAND)
-        nav.setMinimumExpandWidth(1000)
+        self.ctl.running_changed.connect(lambda _on: self.update_nav_header())
         self.home.open_device.connect(self.open_device)
         self.home.pin_requested.connect(self._pin)
         self.stackedWidget.currentChanged.connect(self._page_changed)
-        self.nav_indicator = NavIndicator(nav)  # 选中竖条换页时滑过去
-        self.stackedWidget.currentChanged.connect(lambda _i: QTimer.singleShot(0, self.nav_indicator.sync))
-        QTimer.singleShot(0, self.nav_indicator.sync)
         self.scenes.refresh(0)
         self._autosave = QTimer(self)
         self._autosave.setSingleShot(True)
@@ -16994,8 +18000,6 @@ class MainWindow(FluentWindow):
 
         self.setMicaEffectEnabled(bool(self.ui["mica"]) and IS_WIN)
         self.setCustomBackgroundColor(tk.color("bg", dark=False), tk.color("bg", dark=True))
-        # 标题栏左边压在墨黑导航栏上：标题用浅色字；导航收窄时藏起来，只留图标
-        self.titleBar.titleLabel.setStyleSheet(f"color:{tk.color('nav_text', dark=True).name()};background:transparent;")
         self._battery_text = ""
         self._low_notified_keys: set[str] = set()
         self._capped_keys: set[str] = set()  # 低电量、正在给轮询率封顶的鼠标
@@ -17091,7 +18095,7 @@ class MainWindow(FluentWindow):
 
     def _on_scenes_edited(self) -> None:
         self._dirty(True)
-        self.scenes.save_state.set("正在保存…", "neutral")
+        self._note_saved("正在保存…", "neutral")
         self._autosave.start()
 
     def set_ui(self, key: str, value) -> None:
@@ -17256,7 +18260,7 @@ class MainWindow(FluentWindow):
         finally:
             self._undoing = False
         if not self.dirty:
-            self.scenes.save_state.set(*note)
+            self._note_saved(*note)
         self._show_undo()
 
     def _show_undo(self) -> None:
@@ -17323,7 +18327,7 @@ class MainWindow(FluentWindow):
         try:
             core.parse_config(self.raw)
         except Exception as e:  # noqa: BLE001
-            self.scenes.save_state.set("未保存：格式有误", "warn", str(e))
+            self._note_saved("未保存：格式有误", "warn", str(e))
             return
         if self._save_quiet():
             self._dirty(False)
@@ -17337,7 +18341,7 @@ class MainWindow(FluentWindow):
                         changed["mic_auto_level"] = mic_now["mic_auto_level"]
                 self.ctl.apply_mic_now(changed)
             self._rebuild_pin_menu()
-            self.scenes.save_state.set(f"已保存并生效 · {time.strftime('%H:%M')}", "ok",
+            self._note_saved(f"已保存并生效 · {time.strftime('%H:%M')}", "ok",
                                        "自动保存，立即生效")
             now = self._scene_state()
             if self._saved_scenes is not None and now != self._saved_scenes and not self._undoing:
@@ -17346,7 +18350,7 @@ class MainWindow(FluentWindow):
                 self._show_undo()
             self._saved_scenes = now
         else:
-            self.scenes.save_state.set("保存失败", "bad")
+            self._note_saved("保存失败", "bad")
 
     # ---------- 托盘 ----------
     def _build_tray(self) -> None:
@@ -17678,6 +18682,8 @@ class MainWindow(FluentWindow):
         return made
 
     def _page_changed(self, _i: int) -> None:
+        self.top_nav.set_current(self.stackedWidget.currentWidget().objectName())
+        self._place_chrome()
         if self.stackedWidget.currentWidget() is not self.devices:
             self.devices.show_list()  # 离开「设备」后再进来回到列表
 
@@ -17751,23 +18757,64 @@ class MainWindow(FluentWindow):
         self.refresh_dock()
 
     def update_nav_header(self) -> None:
-        if not hasattr(self, "nav_header"):  # 构造期间页面先于导航建好
+        """底栏左边那句话：现在用哪个场景、为什么。"""
+        if not hasattr(self, "nav_dock"):  # 构造期间页面先于底栏建好
             return
         self.refresh_dock()
-        card = self.devices.active_mouse()
-        st = self.home.status
-        scene = st.scene.text()
-        # 第一行固定是 Presto 字标（2026-12-02），第二行写现在的状态：「FPS 竞技 · 8000 Hz」/「已暂停」
+        scene, exe = self.home.status.scene.text(), self.home._last_exe
         if not self.ctl.running:
-            sub = "已暂停"
+            text = "已暂停，轮询率回到默认场景"
+        elif self.ctl.pinned_name:
+            text = f"已固定在「{self.ctl.pinned_name}」，不随程序切换"
+        elif scene in ("", "—"):
+            text = "正在监控"
+        elif exe:
+            text = f"{exe} 在前台，正在用「{scene}」"
         else:
-            parts = [scene if scene not in ("", "—") else "正在监控"]
-            if self.ctl.pinned_name:
-                parts.append("已固定")
-            if st.rate.text() not in ("", "—"):
-                parts.append(st.rate.text())
-            sub = " · ".join(parts)
-        self.nav_header.set_info(("mouse", card.art.stem) if card else None, APP_NAME, sub)
+            text = f"正在用「{scene}」"
+        self.nav_dock.set_status(text)
+        self._place_chrome()
+
+    def eventFilter(self, obj, e) -> bool:
+        if e.type() in (QEvent.ShowToParent, QEvent.HideToParent, QEvent.Resize) and hasattr(self, "scenes") \
+                and obj in (self.scenes.save_state, self.scenes.undo_btn):
+            self._place_chrome()
+        return super().eventFilter(obj, e)
+
+    def _place_chrome(self) -> None:
+        """标题栏里的导航（居中）、「新建场景」（只在场景页），底栏里的「已保存 / 撤销」。"""
+        if not hasattr(self, "nav_dock"):
+            return
+        tb, nav, new = self.titleBar, self.top_nav, self.scenes.new_btn
+        right = tb.width() - tb.minBtn.width() - tb.maxBtn.width() - tb.closeBtn.width() - 12
+        on = self.stackedWidget.currentWidget() is self.scenes
+        new.setVisible(on)
+        new.setFixedWidth(max(new.sizeHint().width(), new.fontMetrics().horizontalAdvance(new.text()) + 72))
+        new.move(right - new.width(), (tb.height() - new.height()) // 2)
+        limit = (right - new.width() if on else right) - 8
+        mark = 28 + int(wordmark_width(14)) + 16
+        self.title_mark.setFixedWidth(max(mark, min(230, (tb.width() - nav.width()) // 2)))
+        nav.move(max(mark, min((tb.width() - nav.width()) // 2, limit - nav.width())), 8)
+        nav.raise_()
+        x, used = self.nav_dock.status_end(), 0
+        for w in (self.scenes.save_state, self.scenes.undo_btn):
+            if w.isVisibleTo(self.nav_dock):
+                w.adjustSize() if w is self.scenes.undo_btn else None
+                w.move(x + used, (self.nav_dock.H - w.height()) // 2)
+                used += w.width() + 6
+        if self.nav_dock.reserve != used:
+            self.nav_dock.reserve = used
+            self.nav_dock.update()
+
+    def _note_saved(self, *args) -> None:
+        """场景改动的保存状态：显示几秒就收起来（出错的一直留着）。"""
+        st = self.scenes.save_state
+        st.set(*args)
+        st.show()
+        self._place_chrome()
+        self._saved_hide.stop()
+        if st.kind not in ("warn", "bad"):
+            self._saved_hide.start(self.UNDO_SHOW_MS)
 
     def show_window(self) -> None:
         self._read_devices()  # 打开主界面时刷新一次电量
@@ -17801,6 +18848,14 @@ class MainWindow(FluentWindow):
             return page.viewport(), page.view.layout()
         return None
 
+    def stop_reveal(self) -> None:
+        old = getattr(self, "_reveal_overlay", None)
+        if old is not None:
+            try:
+                old.finish()
+            except RuntimeError:
+                pass
+
     def reveal_page(self, page, delay: int = 0, parts: tuple | None = None) -> None:
         """卡片依次飞入（换页 / 换场景 / 打开窗口）。窗口没显示、系统减少动画、开着 Mica（底色对不上）时不播。
         先马上盖一层底色（新页第一次显示时还没排好版），下一轮事件循环排好了再截图开始飞入。"""
@@ -17813,12 +18868,7 @@ class MainWindow(FluentWindow):
         if parts is None:
             return
         vp, lay = parts
-        old = getattr(self, "_reveal_overlay", None)
-        if old is not None:
-            try:
-                old.finish()
-            except RuntimeError:
-                pass
+        self.stop_reveal()
         ov = RevealOverlay(vp, [], self._page_bg(vp), delay)
         if hooks:
             page.before_reveal()
@@ -17851,9 +18901,14 @@ class MainWindow(FluentWindow):
         # 把窗口里这块区域整个截下来，再按每张卡的位置裁：单独截一个控件时透明的地方会被填成白底（深色下是白框）。
         # 窗口截图里没有窗口底色，内容区那层半透明底在；底色 = 那层半透明底叠在窗口底色上。
         ov.hide()
+        fades = [f for f in self.findChildren(FadeOver) if f.isVisible()]
+        for f in fades:  # 正在淡掉的旧画面别拍进去
+            f.hide()
         full = self.grab(QRect(vp.mapTo(self, QPoint(0, 0)), vp.size()))
         bg = self._page_bg(vp)  # 遮罩还藏着：取到的是页面自己的底色
         ov.show()
+        for f in fades:
+            f.show()
         dpr = full.devicePixelRatio() or 1.0
         items = []
         for w in targets:
@@ -17940,27 +18995,7 @@ class MainWindow(FluentWindow):
         super().resizeEvent(e)
         if not getattr(self, "_fitting", False) and self.isVisible():
             self._auto_sized = False
-        QTimer.singleShot(0, self._sync_nav_strip)
-
-    def _nav_strip_width(self) -> int:
-        sw = getattr(self, "stackedWidget", None)
-        return sw.geometry().x() if sw is not None else 0
-
-    def _sync_nav_strip(self) -> None:
-        tb = getattr(self, "titleBar", None)
-        if tb is not None:
-            lbl = tb.titleLabel
-            # 平时不写「Presto」（下面紧挨着就是字标）；演示模式要看得出来，导航收窄时放不下就藏
-            lbl.setVisible(self.windowTitle() != APP_NAME and self._nav_strip_width() > 150)
-        self.update()
-
-    def paintEvent(self, e) -> None:
-        super().paintEvent(e)
-        w = self._nav_strip_width()
-        if w > 0:  # 墨黑导航栏（含标题栏左段），浅色 / 深色主题都是黑底
-            p = QPainter(self)
-            p.fillRect(QRect(0, 0, w, self.height()), tk.color("nav"))
-            p.end()
+        self._place_chrome()
 
     def _refit_if_needed(self) -> None:
         """打开后设备读数才到（多出一行瓦片）时补一次：只在窗口还是自动尺寸、而且需要更高时（只长不缩，免得跳来跳去）。"""
@@ -18291,10 +19326,20 @@ class MainWindow(FluentWindow):
 
     def switchTo(self, interface):
         # 换页：页面里的卡片依次飞入（Win11「设置」的感觉）
-        changed = self.stackedWidget.currentWidget() is not interface
+        old = self.stackedWidget.currentWidget()
+        changed = old is not interface
+        for f in self.findChildren(FadeOver):  # 连着换页：上一次还没淡完的不要了
+            discard(f)
+        shot = FadeOver.take(old) if changed and old is not None else None
         self.stackedWidget.setCurrentWidget(interface)
-        if changed:
-            self.reveal_page(interface)
+        if changed:  # 旧页先淡掉一拍，新内容再进来，不叠在一起
+            self.reveal_page(interface, delay=tk.T_FAST if shot is not None else 0)
+            page = getattr(interface, "stack", None)
+            back = getattr(page.currentWidget() if page is not None else interface, "back", None)
+            if shot is not None and isinstance(back, PanelBack):
+                back.enter()
+        if shot is not None:  # 旧页快速淡掉，不是一下子变空白
+            FadeOver(self.stackedWidget, shot, quick=True)
 
     def _read_presence(self) -> None:
         self.ctl.read_mouse()

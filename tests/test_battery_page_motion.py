@@ -130,7 +130,7 @@ class BatteryMotionTest(unittest.TestCase):
         self.QTest.qWait(100)
         page = self.w.battery
         card = page.cards["uid-razer-g00000h00000001"]
-        self.assertEqual(card.name.text(), "鼠标 razer-g00000h00000001")
+        self.assertEqual(card.name.text(), "雷蛇 鼠标 0001", "没起名字的鼠标：品牌 + 编号后四位")
         small = self.ui.FitName(page.view)
         self.addCleanup(small.deleteLater)
         small.setText("鼠标 razer-g00000h00000001")

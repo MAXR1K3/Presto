@@ -79,10 +79,7 @@ class NarrowLayoutTests(unittest.TestCase):
         w.resize(w.minimumWidth(), 900)
         w.switchTo(w.home)
         self.QTest.qWait(300)
-        status = w.home.status
-        self.assertTrue(status._compact)
-        self.assertFalse(status.right_line.isVisible())
-        self.assertLess(status.mode.y(), status.reason.y() + 80, "切换方式挪到左栏场景名下面")
+        self.assertLessEqual(w.home.status._cols * w.home.status.MIN_COL, w.home.status.width(), "状态行：放不下就换行")
         w.switchTo(w.battery)
         self.QTest.qWait(300)
         self.assertEqual(w.battery._cols, 2)
@@ -90,14 +87,17 @@ class NarrowLayoutTests(unittest.TestCase):
         w.devices.open_detail('gamepad')
         self.QTest.qWait(300)
         card = w.devices.gamepad_card
+        rail = w.devices.stack.currentWidget().selector
+        self.assertTrue(rail.tiles['gamepad'].name.isVisible(), "选中的设备写着名字")
+        self.assertFalse(rail.tiles['headset'].name.isVisible(), "没选中的只留产品图")
+        self.assertLessEqual(max(x.geometry().right() for x in rail.tiles.values()), rail.width())
         self.assertTrue(card.findChild(self.ui.HeroPanel)._narrow)
         test_panel = card.findChild(self.ui.PadTestPanel)
         self.assertTrue(test_panel.body_row.vertical(), "手柄测试：线框图和摇杆上下排")
         w.resize(1240, 900)
         w.switchTo(w.home)
         self.QTest.qWait(300)
-        self.assertFalse(status._compact)
-        self.assertTrue(status.right_line.isVisible())
+        self.assertGreaterEqual(w.home.status._cols, 3)
 
     def test_fit_caption_elides_and_keeps_full_text(self):
         from PySide6.QtCore import Qt
@@ -121,7 +121,7 @@ class NarrowLayoutTests(unittest.TestCase):
         self.window.resize(1240, 900)
         self.window.switchTo(self.window.home)
         self.QTest.qWait(300)
-        self.assertEqual(grid.cols, 4, '7 台排 4 + 3')
+        self.assertEqual(grid.cols, 7, '7 台排一行')
 
 
 if __name__ == '__main__':

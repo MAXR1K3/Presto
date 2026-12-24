@@ -43,7 +43,7 @@ def newer(remote: str, local: str) -> bool:
 
 def summary(body: str, limit: int = 120) -> str:
     """发布说明 → 一行摘要（第一段，去掉 Markdown 标记）。"""
-    para = (body or "").strip().split("\n\n")[0]
+    para = (body or "").replace("\r\n", "\n").strip().split("\n\n")[0]  # GitHub 返回的换行是 \r\n
     text = " · ".join(re.sub(r"^[#>*\-\s]+", "", ln).strip() for ln in para.splitlines() if ln.strip())
     return text if len(text) <= limit else text[:limit - 1] + "…"
 

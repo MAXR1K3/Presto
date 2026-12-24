@@ -387,7 +387,7 @@ class EditorTest(unittest.TestCase):
     def test_rate_and_sleep_direct(self):
         self.ed.rate_box.setCurrentIndex(self.ed.rate_box.findData(500))
         self.ed.sleep_box.setCurrentIndex(self.ed.sleep_box.findData(15))
-        self.wait(lambda: len(self.ed.backend.sent) >= 2)
+        self.wait(lambda: self.ed.backend.sent[-2:] == [("rate", 500), ("sleep", 15)])  # 前一个测试的自动保存可能刚写进来
         self.assertEqual(self.ed.backend.sent[-2:], [("rate", 500), ("sleep", 15)])
         self.assertEqual(self.ed.dirty(), [])  # 整机设置不算没保存
         self.ed.rate_box.setCurrentIndex(self.ed.rate_box.findData(1000))

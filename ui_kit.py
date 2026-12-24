@@ -969,11 +969,12 @@ class _ScrollHandle(_Themed, QWidget):
         self._sync()
 
     def _sync(self, *_a) -> None:
-        a = self.area.rect()
+        l, t, r, b = getattr(self.area, "view_inset", (0, 0, 0, 0))  # 视口四周留了边的（页面面板）：滚动条在视口里
+        a = self.area.rect().adjusted(l, t, -r, -b)
         if self.orient == Qt.Vertical:
-            self.setGeometry(a.width() - self.WIDTH, 1, self.WIDTH, max(0, a.height() - 2))
+            self.setGeometry(a.right() + 1 - self.WIDTH, a.top() + 1, self.WIDTH, max(0, a.height() - 2))
         else:
-            self.setGeometry(1, a.height() - self.WIDTH, max(0, a.width() - 2), self.WIDTH)
+            self.setGeometry(a.left() + 1, a.bottom() + 1 - self.WIDTH, max(0, a.width() - 2), self.WIDTH)
         self.setVisible(self.allowed and self.bar.maximum() > self.bar.minimum())
         self.raise_()
         self.update()
@@ -1200,6 +1201,11 @@ class ListWidget(_SmoothScroll, _Themed, QListWidget):
 
     def _theme_changed(self) -> None:
         self.viewport().update()
+
+    def resizeEvent(self, e) -> None:
+        super().resizeEvent(e)
+        if e.size().width() != e.oldSize().width():
+            self.doItemsLayout()  # Qt 只会把行加宽、不会收窄：不重排的话窗口变窄时右边的按钮被切掉
 
     def _hover(self, row: int) -> None:
         d = self.itemDelegate()
@@ -1822,7 +1828,12 @@ class SimpleCardWidget(_Themed, QFrame):
         self.setFont(getFont())
         self._watch_theme()
 
+    plain = None  # 返回颜色的函数：不画卡片，只在上边画一条这个颜色的细线
+
     def paintEvent(self, e) -> None:
+        if self.plain is not None:
+            _painter(self).fillRect(QRect(0, 0, self.width(), 1), self.plain())
+            return
         _box(_painter(self), self.rect(), pal("card"), pal("card_edge"), self.RADIUS)
 
 
@@ -1864,7 +1875,12 @@ class SettingCard(_Themed, QFrame):
         self.contentLabel.setText(content)
         self.contentLabel.setVisible(bool(content))
 
+    plain = None  # 返回颜色的函数：不画卡片，只在上边画一条这个颜色的细线
+
     def paintEvent(self, e) -> None:
+        if self.plain is not None:
+            _painter(self).fillRect(QRect(0, 0, self.width(), 1), self.plain())
+            return
         _box(_painter(self), self.rect(), pal("card"), pal("card_edge"), 6)
 
 
@@ -2125,7 +2141,8 @@ class InfoBar(_Themed, QWidget):
 
     @classmethod
     def _stack(cls, parent: QWidget) -> None:
-        y = cls.EDGE
+        bar = getattr(parent, "titleBar", None)
+        y = bar.height() + 8 if bar is not None else cls.EDGE  # 放在标题栏下面，不压住右上角的关闭按钮
         for b in cls._bars(parent):
             b._y.to(float(y), 167 if b._shown else 0)
             b._shown = True
@@ -2273,7 +2290,19 @@ class MessageBoxBase(QDialog):
             self.accept()
 
     def _cover(self) -> None:
-        self.setGeometry(QRect(self._host.mapToGlobal(QPoint(0, 0)), self._host.size()))
+        """盖住主窗口。主窗口比对话框还小时以它为中心往外撑，但不跑出屏幕。"""
+        r = QRect(self._host.mapToGlobal(QPoint(0, 0)), self._host.size())
+        need = self.layout().minimumSize() if self.layout() is not None else QSize()
+        if need.width() > r.width() or need.height() > r.height():
+            c = r.center()
+            r.setSize(r.size().expandedTo(need))
+            r.moveCenter(c)
+            scr = self._host.screen()
+            if scr is not None:
+                a = scr.availableGeometry()
+                r.moveLeft(max(a.left(), min(r.left(), a.right() + 1 - r.width())))
+                r.moveTop(max(a.top(), min(r.top(), a.bottom() + 1 - r.height())))
+        self.setGeometry(r)
 
     def eventFilter(self, obj, e) -> bool:
         if obj is self._host and e.type() in (QEvent.Resize, QEvent.Move):
@@ -2294,7 +2323,8 @@ class MessageBoxBase(QDialog):
         p.setPen(Qt.NoPen)
         p.setBrush(c)
         round_ = 0 if self._host is None or self._host.isMaximized() or self._host.isFullScreen() else 8  # Win11 窗口是圆角
-        p.drawRoundedRect(self.rect(), round_, round_)
+        area = self.rect() if self._host is None else QRect(self.mapFromGlobal(self._host.mapToGlobal(QPoint(0, 0))), self._host.size())
+        p.drawRoundedRect(area & self.rect(), round_, round_)  # 只压暗主窗口，撑出去的部分不压
         paint_shadow(p, self.widget.geometry(), 8, 22, 40, 6)
 
 
@@ -2573,7 +2603,11 @@ class _PageLayer(_Themed, QFrame):
         box.addWidget(self.stack)
         self._watch_theme()
 
+    flat = False  # 不画这一层的底和边（页面直接铺在窗口底色上）
+
     def paintEvent(self, e) -> None:
+        if self.flat:
+            return
         p = _painter(self)
         w, h, r = self.width() + 20.0, self.height() + 20.0, 8.0
         path = QPainterPath()

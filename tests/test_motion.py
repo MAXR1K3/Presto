@@ -95,33 +95,19 @@ class MotionTest(unittest.TestCase):
         st.rate.setTextColor(self.ui.ERR, self.ui.ERR)  # 和标签一样的接口还在
 
     # ---- 侧栏 ----
-    def test_nav_indicator_follows_page(self):
-        ind = self.w.nav_indicator
+    def test_top_nav_follows_page(self):
+        nav = self.w.top_nav
+        for page in (self.w.home, self.w.scenes, self.w.devices):
+            self.w.switchTo(page)
+            self.assertEqual([k for k, t in nav.tabs.items() if t.isChecked()], [page.objectName()])
         self.w.switchTo(self.w.home)
-        self.assertTrue(self.wait_until(lambda: not ind.tw.running()))
-        self.w.switchTo(self.w.scenes)
-        self.QTest.qWait(30)
-        self.assertEqual(ind.cur.text(), "场景")
-        self.assertTrue(ind.tw.running(), "换页时竖条滑过去")
-        self.w.switchTo(self.w.home)
-        self.QTest.qWait(30)
-        self.assertEqual(ind.cur.text(), "概览")
-        self.assertTrue(self.wait_until(lambda: not ind.tw.running()))
-
-    def test_dock_noise_segment_slides(self):
-        dock = self.w.nav_dock
-        dock.set_state({"headset": True, "noise": "off", "has_noise": True})
-        dock.tw_noise.jump(0.0)
-        dock.set_state({"noise": "anc"})
-        self.assertEqual(dock.tw_noise.target, 2.0)
-        self.assertTrue(self.wait_until(lambda: dock.tw_noise.value == 2.0))
-        dock.set_state({"headset": False})
-        self.assertEqual(dock.tw_noise.value, -1.0, "耳机断开：选中块直接消失")
 
     # ---- 展开卡 ----
     def test_expand_card_animates_on_click_only(self):
         sp = self.w.scenes
         self.w.switchTo(sp)
+        sp.show_all()
+        self.addCleanup(sp.show_brief)
         self.addCleanup(self.w.switchTo, self.w.home)
         sp.list.setCurrentRow(1)
         self.QTest.qWait(100)
@@ -169,6 +155,8 @@ class MotionTest(unittest.TestCase):
     def test_scene_row_change_cascades_editor(self):
         sp = self.w.scenes
         self.w.switchTo(sp)
+        sp.show_all()
+        self.addCleanup(sp.show_brief)
         self.addCleanup(self.w.switchTo, self.w.home)
         self.QTest.qWait(50)
         sp.list.setCurrentRow(0)
@@ -186,25 +174,22 @@ class MotionTest(unittest.TestCase):
         self.assertTrue(self.wait_until(lambda: st._flash.value == 0.0, 3000))
 
     # ---- 2026-12-08：场景列表选中块滑动、今天的使用条补间、换配置亮一下 ----
-    def test_scene_list_selection_slides(self):
+    def test_strip_slide_and_reduced_motion(self):
         w = self.w
         w.switchTo(w.scenes)
-        lst, slide = w.scenes.list, w.scenes.list_slide
-        lst.setCurrentRow(0)
-        self.QTest.qWait(500)
-        lst.setCurrentRow(2)
-        self.assertTrue(slide.tw.running(), "换场景：选中块开始滑")
-        self.assertTrue(w.scenes.list_delegate.slide_running(), "滑的时候 delegate 不画选中底")
-        r0 = slide._rect(0)
-        r2 = slide._rect(2)
-        self.QTest.qWait(120)
-        mid = slide.current_rect()
-        self.assertTrue(r0.y() < mid.y() < r2.y(), "中途在两行之间")
-        self.assertTrue(self.wait_until(lambda: not slide.tw.running(), 2000))
-        self.assertEqual(slide.current_rect(), r2)
+        w.resize(900, 800)
+        self.QTest.qWait(100)
+        st = w.scenes.strips
+        self.assertGreater(st.limit(), 0)
+        st.scroll_to(0, False)
+        st.step(1)
+        self.assertTrue(st.sx.running(), "滑过去，不是跳过去")
+        self.assertTrue(self.wait_until(lambda: not st.sx.running(), 2000))
+        self.assertEqual(st.sx.value, min(st.pitch(), st.limit()))
         self.app.setProperty("reduceMotion", True)
-        lst.setCurrentRow(1)
-        self.assertFalse(slide.tw.running(), "减少动画：直接到位")
+        st.step(-1)
+        self.assertFalse(st.sx.running(), "减少动画：直接到位")
+        self.assertEqual(st.sx.value, 0.0)
 
     def test_today_bars_tween_to_new_values(self):
         today = self.w.home.today
@@ -311,6 +296,8 @@ class MotionTest(unittest.TestCase):
     def test_scene_rate_segment_slide_not_cut(self):
         w = self.w
         w.switchTo(w.scenes)
+        w.scenes.show_all()
+        self.addCleanup(w.scenes.show_brief)
         self.QTest.qWait(400)
         seg = w.scenes.seg
         keys = [k for k, it in seg.items.items() if it.isVisible()]

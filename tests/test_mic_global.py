@@ -139,6 +139,8 @@ class DevicePageGlobalTest(unittest.TestCase):
         self.assertIn("全局", self.badges(mc.micc.combos["mic_denoiser"][2]))
         sp = w.scenes
         w.switchTo(sp)
+        sp.show_all()
+        self.addCleanup(sp.show_brief)
         sp.list.setCurrentRow(1)
         self.QTest.qWait(200)
         self.assertIn("跟随全局", self.badges(sp.mic_x.badges), "麦克风组收起时的摘要")

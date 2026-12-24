@@ -188,6 +188,10 @@ class UpdaterTest(unittest.TestCase):
         self.assertFalse(up.newer("nightly", "3.6"))
         self.assertEqual(up.summary("## 新支持\n- 雷蛇 Basilisk Mobile\n\n细节……"), "新支持 · 雷蛇 Basilisk Mobile")
 
+    def test_summary_is_first_paragraph(self):
+        for nl in ("\n", "\r\n"):  # GitHub 网页上填的说明换行是 \r\n
+            self.assertEqual(up.summary(nl.join(["新界面。", "", "## 下载", "", "- 安装版"])), "新界面。")
+
     def test_check_picks_setup_asset(self):
         rel = {"tag_name": "v3.7", "html_url": "https://github.com/o/r/releases/tag/v3.7", "body": "修了好多",
                "assets": [{"name": "Presto-3.7-portable.zip", "browser_download_url": "z"},

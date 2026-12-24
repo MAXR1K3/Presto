@@ -1,4 +1,4 @@
-"""导航栏底部状态坞（侧栏方案 B）：快捷控制（自动切换 / 固定场景 / 耳机降噪）+ 电量卡。"""
+"""底栏：现在用哪个场景 + 快捷控制（自动切换 / 固定场景 / 耳机降噪）+ 电量。"""
 import os
 import tempfile
 import unittest
@@ -52,12 +52,14 @@ class NavDockTest(unittest.TestCase):
                              self.Qt.LeftButton, self.Qt.NoButton, self.Qt.NoModifier)
         dock.mouseReleaseEvent(e)
 
-    def test_dock_sits_above_settings(self):
-        self.QTest.qWait(100)  # 导航栏重新排一次
+    def test_dock_is_at_the_bottom_of_every_page(self):
         dock = self.w.nav_dock
-        self.assertTrue(dock.isVisible())
-        settings = self.w.navigationInterface.widget(self.w.settings.objectName())
-        self.assertLess(dock.mapTo(self.w, dock.rect().bottomLeft()).y(), settings.mapTo(self.w, settings.rect().topLeft()).y() + 1)
+        for page in (self.w.scenes, self.w.home, self.w.devices, self.w.battery, self.w.settings):
+            self.w.switchTo(page)
+            self.QTest.qWait(50)
+            self.assertTrue(dock.isVisible())
+            self.assertEqual(dock.geometry().bottom(), self.w.rect().bottom())
+            self.assertLessEqual(self.w.stackedWidget.geometry().bottom(), dock.geometry().top())
 
     def test_state_lists_wireless_and_keyboards(self):
         st = self.w.dock_state()
@@ -107,13 +109,18 @@ class NavDockTest(unittest.TestCase):
         self.assertFalse(dock.grab().isNull())
         self.w.refresh_dock()
 
-    def test_compact_hides(self):
+    def test_narrow_keeps_buttons(self):
+        self.w.resize(760, 640)
+        self.addCleanup(self.w.resize, 1300, 900)
+        self.QTest.qWait(100)
         dock = self.w.nav_dock
-        dock.setCompacted(True)
-        self.assertEqual(dock.height(), 0)
-        dock.setCompacted(False)
-        self.assertGreater(dock.height(), 100)
-
+        dock.set_status("valorant-win64-shipping.exe 在前台，正在用「FPS 竞技」")
+        dock.grab()
+        keys = [k for _r, k in dock.hits]
+        self.assertIn("run", keys, "窄窗口先收起降噪和电量，暂停按钮一直在")
+        self.assertNotIn("battery", keys)
+        rects = [r for r, _k in dock.hits]
+        self.assertFalse(any(a.intersects(b) for i, a in enumerate(rects) for b in rects[i + 1:]))
 
 if __name__ == "__main__":
     unittest.main()

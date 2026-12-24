@@ -5,6 +5,8 @@
 """
 from __future__ import annotations
 
+from functools import lru_cache
+
 from PySide6.QtCore import QEasingCurve, QPointF
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QGuiApplication
 
@@ -18,6 +20,7 @@ SECTION_GAP = 20     # 分组标题上方
 # ---------- 圆角 ----------
 R_CONTROL = 4
 R_CARD = 8
+R_WALL = 10          # 场景墙的面板和竖条
 R_PANEL = 12         # 「产品展台」面板（概览 / 设备 / 续航，2026-12-01 用户选的效果图）
 
 # ---------- 字号（像素） ----------
@@ -34,6 +37,7 @@ R_PANEL = 12         # 「产品展台」面板（概览 / 设备 / 续航，202
 # 高级感靠「大细字 + 小灰字」的对比，单位一律小一号灰字。
 F_CAPTION, F_BODY, F_SUBTITLE, F_HERO, F_TITLE, F_DISPLAY = 12, 14, 20, 24, 28, 40
 F_STAT, F_STAT_L = 30, 36
+F_WALL, F_STRIP = 44, 24   # 场景墙（2026-12-24）：面板里的场景名 / 竖条上竖排的场景名
 L_CAPTION, L_BODY, L_SUBTITLE, L_HERO, L_TITLE = 16, 20, 28, 32, 36
 # F_DISPLAY 保留兼容；40 在本项目是大读数角色，不冒充官方 Display 字号。
 
@@ -98,8 +102,8 @@ BRAND_BUTTON_DARK = "#E6B738"  # 深色主题主按钮的底：暗一档，不�
 INK = "#15161B"     # 墨黑（黄底上的字、导航栏）
 
 _LIGHT = {
-    "bg": "#F6F5F2", "card": "#FFFFFF", "card2": "#FAF9F6", "stroke": "#E6E3DC", "stroke2": "#D3CFC6",
-    "text": "#1B1A17", "text2": "#5F5D57", "text3": "#6E6B64",
+    "bg": "#E2E4E9", "card": "#FFFFFF", "card2": "#FAF9F6", "stroke": "#E6E3DC", "stroke2": "#D3CFC6",
+    "text": "#1B1A17", "text2": "#4F4E4A", "text3": "#5E5C57",
     "hover": QColor(0, 0, 0, 9), "sel": QColor(0, 0, 0, 14),
     "ok": "#0F7B0F", "warn": "#9D5D00", "bad": "#C42B1C",
     "stage_top": "#F6F4EF", "stage_bottom": "#EAE7E0", "floor": QColor(0, 0, 0, 46),
@@ -110,6 +114,11 @@ _LIGHT = {
     "warn_bg": "#FFF4CE",   # 提醒条底色（WinUI InfoBar「警告」）
     "ok_bg": "#DFF6DD", "ok_text": "#0E5C0E", "warn_text": "#7A4800",   # 成功 / 警告提示条的底色和字（WinUI InfoBar）
     "accent_text": "#8A5D00", "accent_bg": "#FFF1C2",   # 强调文字 / 强调徽章底
+    # 场景墙：面板 / 面板里的浅槽 / 面板上的字；竖条按轮询率分四档深浅
+    "wall_panel": "#FFFFFF", "wall_well": "#ECEDF1", "wall_ink": "#15161B", "wall_ink2": "#4A4C55", "wall_line": "#A9ACB5",
+    "full_panel": "#FFFFFF", "full_line": "#E1E3E8",
+    "strip_1": "#D3D6DD", "strip_2": "#C8CCD5", "strip_3": "#BABFCA", "strip_4": "#A9AFBC",
+    "strip_text": "#15161B", "strip_text2": "#3F424B", "strip_edge": QColor(0, 0, 0, 30), "bar_line": "#8E919C",
     "nav": "#15161B", "nav_text": "#C9C8C2", "nav_text2": "#8A8983", "nav_sel": "#26272E",
 }
 _DARK = {
@@ -124,6 +133,10 @@ _DARK = {
     "warn_bg": "#433519",
     "ok_bg": "#393D1B", "ok_text": "#9FE08F", "warn_text": "#FCE100",
     "accent_text": "#FFD45C", "accent_bg": "#3D3216",
+    "wall_panel": "#E9E9E5", "wall_well": "#D9D9D3", "wall_ink": "#15161B", "wall_ink2": "#484950", "wall_line": "#A3A49F",
+    "full_panel": "#26272C", "full_line": "#3A3C43",
+    "strip_1": "#292A30", "strip_2": "#34363D", "strip_3": "#42444D", "strip_4": "#535661",
+    "strip_text": "#F4F4F2", "strip_text2": "#B9BBC2", "strip_edge": QColor(0, 0, 0, 90), "bar_line": "#6B6D77",
     "nav": "#101114", "nav_text": "#BDBCB6", "nav_text2": "#7C7B76", "nav_sel": "#23242A",
 }
 
@@ -169,16 +182,22 @@ def _weight_value(weight) -> int:
     return int(getattr(weight, "value", weight))
 
 
+@lru_cache(maxsize=None)
+def _has_family(name: str) -> bool:
+    """装了哪些字体运行中不会变：查一次记住（每次查要零点几毫秒，动画每帧都会问好几遍）。"""
+    return QFontDatabase.hasFamily(name)
+
+
 def _num_families(weight, base: QFont) -> list[str]:
     """数字字体的族名列表：按字重取 Bahnschrift 的族名，再接界面字体（中文用）。"""
     w = _weight_value(weight)
     key = "light" if w < 400 else ("semibold" if w >= 600 else "normal")
     named, fallback = _NUM_NAMES[key]
-    has_num = QFontDatabase.hasFamily(NUM_FAMILY)
+    has_num = _has_family(NUM_FAMILY)
     head = [named, NUM_FAMILY] if has_num else [fallback, "Segoe UI"]
     text = [f for f in base.families() if f not in head] or [base.family()]
     if key == "light":  # 中文也要细体：GDI 里细体同样是单独的族名（「Microsoft YaHei UI Light」）
-        text = [lf for f in text for lf in (f + " Light", f) if lf == f or QFontDatabase.hasFamily(lf)]
+        text = [lf for f in text for lf in (f + " Light", f) if lf == f or _has_family(lf)]
     return list(dict.fromkeys(head + text))
 
 

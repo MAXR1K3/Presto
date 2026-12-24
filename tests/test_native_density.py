@@ -62,11 +62,12 @@ class NativeDensityTests(unittest.TestCase):
         position = widget.mapTo(ancestor, self.QPoint())
         return position.x(), position.y(), widget.width(), widget.height()
 
-    def test_navigation_does_not_take_more_than_224_dips(self):
-        self.assertLessEqual(self.window.navigationInterface.width(), 224)
+    def test_navigation_takes_no_side_space(self):
+        self.assertFalse(self.window.navigationInterface.isVisible())
+        self.assertEqual(self.window.stackedWidget.geometry().x(), 0)
 
     def test_home_shows_device_grid_above_history_and_today(self):
-        """产品展台（2026-12-01 用户选定）：设备展台卡片一排；下面左「最近切换」、右「今天的使用」并排。"""
+        """设备格子一排（和场景页同一种格子）；下面左「最近切换」、右「今天的使用」并排。"""
         home = self.window.home
         self.window.switchTo(home)
         self.QTest.qWait(120)
@@ -76,11 +77,11 @@ class NativeDensityTests(unittest.TestCase):
         self.assertGreater(history[1], devices[1] + devices[3] - 1)
         self.assertEqual(history[1], today[1], "两块顶部对齐")
         self.assertGreater(today[0], history[0] + history[2] - 1, "今天的使用在右边")
-        self.assertLessEqual(abs(today[0] + today[2] - (devices[0] + devices[2])), 4, "右边和设备区对齐")
+        self.assertEqual(today[0] + today[2], devices[0] + devices[2] - home.GUTTER, "右边和设备格子里的内容对齐（格子的悬停底往外探 GUTTER）")
         self.assertGreater(history[2], today[2], "最近切换更宽")
         n = len(home.tiles.specs)
-        rows = -(-n // 6)
-        self.assertEqual(home.tiles.cols, -(-n // rows), "最多 6 列，几行平均分")
+        rows = -(-n // 8)
+        self.assertEqual(home.tiles.cols, -(-n // rows), "最多 8 列，几行平均分")
 
     def test_devices_show_a_detail_without_an_extra_click(self):
         page = self.window.devices
@@ -129,16 +130,14 @@ class NativeDensityTests(unittest.TestCase):
         self.assertGreater(later[1], first[1] + first[3])
         self.assertEqual(page.horizontalScrollBar().maximum(), 0)
 
-    def test_compact_scene_picker_does_not_reserve_an_empty_row(self):
+    def test_narrow_scene_page_keeps_panel_and_strips(self):
         self.window.resize(860, 720)  # 窄到放不下左右两栏
         page = self.window.scenes
         self.window.switchTo(page)
         self.QTest.qWait(120)
-        self.assertTrue(page._compact_editor)
-        # 不留空行：最后一项所在的那一行就是列表的最后一行（场景多了换成两行是有内容的）
-        last = page.list.visualItemRect(page.list.item(page.list.count() - 1))
-        self.assertLess(page.list.height() - last.bottom(), 60)
-        self.assertLessEqual(page.list.height(), 2 * 60 + 24)
+        self.assertGreaterEqual(page.left.width(), page.PANEL_MIN)
+        self.assertGreaterEqual(page.strips.width(), 2 * page.strips.pitch(), "窄窗口也至少看得到两根竖条")
+        self.assertLessEqual(page.strips.geometry().right(), page.width())
 
     def test_sonar_card_shows_current_per_channel(self):
         """Sonar 现在用的配置（2026-12-08 从耳机详情挪过来）：场景页 Sonar 卡每个通道下拉框左边「现在 X」。"""

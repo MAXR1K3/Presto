@@ -164,7 +164,8 @@ class GamepadUiTest(unittest.TestCase):
         self.assertIn("配置 2", self.w.tray_pad_line())
         rows = self.w.dock_state()["rows"]
         self.assertIn("手柄", [r["name"] for r in rows])
-        self.assertIn(("手柄", "配置 2 · FPS", ""), self.w.home.now_items())
+        self.assertNotIn("手柄", [i[0] for i in self.w.home.now_items()], "下面有手柄卡片：没手动改过就不重复")
+        self.assertIn("pad", [c["key"] for c in sp.wall_specs()])
         self.assertIn("手柄 · 配置 3 赛车", self.ui.describe_settings({"pad_profile": 3}, [], []))
         self.assertIn("手柄 赛车", self.ui.scene_tags({"pad_profile": 3}, [], []))
 
@@ -173,7 +174,7 @@ class GamepadUiTest(unittest.TestCase):
         ents = self.w.battery.entries()
         e = next(e for e in ents if e["kind"] == "gamepad")
         name, state, pct, charging, facts, badges = self.w.battery._card_values(e)
-        self.assertEqual((name, pct, charging), ("飞智 八爪鱼 4", 80, False))
+        self.assertEqual((name, pct, charging), ("八爪鱼 4", 80, False))
         self.assertIn("配置 2", state)
 
     def test_unplugged_hides_tile(self):

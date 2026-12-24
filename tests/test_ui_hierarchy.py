@@ -52,6 +52,7 @@ class HierarchyTest(unittest.TestCase):
 
     def show_scene(self, row):
         sp = self.w.scenes
+        sp.show_all()  # 逐项的设置卡在「全部设置」里
         self.w.switchTo(sp)
         sp.list.setCurrentRow(row)
         self.QTest.qWait(200)

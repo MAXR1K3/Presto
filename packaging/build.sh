@@ -7,7 +7,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 SRC="$(dirname "$HERE")"
 DL="${DL:-/home/user/build/dl}"            # python-3.12.10.nupkg 和 wheels/ 所在目录
 OUT="${OUT:-$SRC/dist}"
-VERSION="1.0.1"
+VERSION="1.1"
 FILEVER="$VERSION"; while [ "$(tr -dc . <<<"$FILEVER" | wc -c)" -lt 3 ]; do FILEVER="$FILEVER.0"; done  # 安装程序的文件版本要正好四段
 WORK="$(mktemp -d)"
 STAGE="$WORK/MouseSceneSwitcher"

@@ -185,6 +185,8 @@ class PolishTest(unittest.TestCase):
         from PySide6.QtCore import QPoint
         sp = self.w.scenes
         self.w.switchTo(sp)
+        sp.show_all()
+        self.addCleanup(sp.show_brief)
         sp.list.setCurrentRow(1)
         self.QTest.qWait(600)  # 演示数据在后台线程里读
         item = sp.sonar_card.grid.itemAtPosition(0, 0)

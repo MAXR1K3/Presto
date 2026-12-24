@@ -78,6 +78,7 @@ class PageSwitchFlashTest(unittest.TestCase):
         w = self.w
         for theme in (self.ui.Theme.DARK, self.ui.Theme.LIGHT):
             self.ui.setTheme(theme)
+            self.w.switchTo(w.settings)  # 场景页现在是第一页：先离开，切回去才有换页
             self.QTest.qWait(400)
             for page in (w.scenes, w.devices, w.battery, w.home):
                 with self.subTest(theme=theme, page=page.objectName()):
