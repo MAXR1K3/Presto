@@ -28,13 +28,14 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import device_caps as caps
+
 log = logging.getLogger("scene")
 
 IS_WINDOWS = sys.platform == "win32"
 SETTING_KEYS = ("polling_rate", "dpi", "mouse_speed", "enhance_pointer_precision",
                 "key_repeat_delay", "key_repeat_speed", "block_win_key", "noise_mode", "sonar_configs",
-                "sonar_by_process", "sonar_auto_match", "keyboard_profile",
-                "rakka_profile", "pad_profile", "mic_monitor_mix", "mic_auto_level", "mic_gain", "mic_high_pass",
+                "sonar_by_process", "sonar_auto_match", *caps.profile_keys(), "mic_monitor_mix", "mic_auto_level", "mic_gain", "mic_high_pass",
                 "mic_limiter", "mic_compressor", "mic_denoiser", "mic_playback", "mic_tone", "mic_popper",
                 "mic_reverb_type", "mic_reverb_intensity", "mic_reverb_output", "mic_reverb_monitor",
                 "ime_mode")
@@ -114,7 +115,7 @@ def apply_mic_settings(values: dict) -> list[dict]:
 # 这两项不是直接写入设备的设置，只用来决定 sonar_configs 的「游戏」通道
 PER_PROGRAM_KEYS = ("sonar_by_process", "sonar_auto_match")
 SONAR_GAME_CHANNEL = "game"
-NOISE_MODES = ("off", "transparency", "anc")
+NOISE_MODES = caps.NOISE_MODES
 IME_MODES = ("zh", "en", "us")  # 输入法：中文 / 英文 / 美式键盘（ime.py）
 
 
@@ -193,15 +194,9 @@ def _validate(name: str, d: dict) -> dict:
         if k == "dpi":  # 鼠标当前档的 DPI（Pulsar / 龙鳞各自取最接近的可设值）
             if isinstance(v, bool) or not isinstance(v, int) or not DPI_MIN <= v <= DPI_MAX:
                 raise ValueError(f"[{name}] dpi 必须是 {DPI_MIN}-{DPI_MAX}")
-        if k == "keyboard_profile":  # 八宝 60 HE 板载配置，1~4
-            if isinstance(v, bool) or not isinstance(v, int) or not 1 <= v <= 4:
-                raise ValueError(f"[{name}] keyboard_profile 必须是 1-4")
-        if k == "rakka_profile":  # Rakka 60 Atlas 板载配置，1~6
-            if isinstance(v, bool) or not isinstance(v, int) or not 1 <= v <= 6:
-                raise ValueError(f"[{name}] rakka_profile 必须是 1-6")
-        if k == "pad_profile":  # 飞智手柄板载配置，1~8（飞智的配置编号 + 1）
-            if isinstance(v, bool) or not isinstance(v, int) or not 1 <= v <= 8:
-                raise ValueError(f"[{name}] pad_profile 必须是 1-8")
+        prof = caps.profile(k)  # 板载配置（键盘 / 手柄），见 device_caps.PROFILES
+        if prof is not None and (bad := prof.check(v)):
+            raise ValueError(f"[{name}] {bad}")
         if k == "mic_monitor_mix":  # Shure MV7+ 监听里自己声音的比例，0~100
             if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= 100:
                 raise ValueError(f"[{name}] mic_monitor_mix 必须是 0-100")
@@ -694,9 +689,7 @@ class Applier:
                 self.baseline["sonar_configs"] = merged
                 new["sonar_configs"] = merged
         for key, demo, read in (("noise_mode", "transparency", self._read_noise_mode),
-                                ("keyboard_profile", 1, self._read_keyboard_profile),
-                                ("rakka_profile", 1, self._read_rakka_profile),
-                                ("pad_profile", 1, self._read_pad_profile),
+                                *((p.key, 1, lambda p=p: self._read_profile(p)) for p in caps.PROFILES),
                                 ("key_repeat_delay", 1, lambda: self.original.get("key_repeat_delay")),
                                 ("key_repeat_speed", 31, lambda: self.original.get("key_repeat_speed")),
                                 ("block_win_key", False, lambda: False),
@@ -772,44 +765,21 @@ class Applier:
             log.info("未读取到 Sonar 当前配置（%s），离开场景时不恢复", e)
             return None
 
+    # ---- 读取设备现在的状态（离开场景时恢复成它） ----
     @staticmethod
     def _read_noise_mode() -> str | None:
         try:
-            import arctis_nova
-            st = arctis_nova.read_status()
-            return st["noise_mode"] if st["connected"] else None
+            return caps.read_noise()
         except Exception as e:  # noqa: BLE001  耳机不在 / 读取失败：不影响鼠标功能
             log.info("未读取到耳机状态（%s），降噪按场景设置但不恢复原模式", e)
             return None
 
-    # ---- 读取当前系统设置 ----
     @staticmethod
-    def _read_keyboard_profile() -> int | None:
+    def _read_profile(p: "caps.ProfileDevice") -> int | None:
         try:
-            import babao60he
-            with babao60he.Babao60HE() as kb:
-                return kb.current_profile() + 1
+            return p.read()
         except Exception as e:  # noqa: BLE001
-            log.info("读取键盘配置失败（键盘没插？）: %s", e)
-            return None
-
-    @staticmethod
-    def _read_rakka_profile() -> int | None:
-        try:
-            import rakka60atlas
-            with rakka60atlas.Rakka60Atlas() as kb:
-                return kb.current_profile() + 1
-        except Exception as e:  # noqa: BLE001
-            log.info("读取 Rakka 键盘配置失败（键盘没插？）: %s", e)
-            return None
-
-    @staticmethod
-    def _read_pad_profile() -> int | None:
-        try:
-            import flydigi
-            return flydigi.current_profile()
-        except Exception as e:  # noqa: BLE001
-            log.info("读取飞智手柄配置失败（手柄没开 / 飞智空间站开着？）: %s", e)
+            log.info("读取 %s 板载配置失败（没插 / 没开机？）: %s", p.name, e)
             return None
 
     @staticmethod
@@ -880,40 +850,22 @@ class Applier:
                 raise Skipped(str(e)) from e
             except (sonar.SonarError, ValueError) as e:
                 raise OSError(e) from e
-        elif key == "keyboard_profile":
-            import babao60he
-            try:
-                babao60he.set_profile(int(value) - 1)
-            except babao60he.BabaoError as e:
-                if "未找到" in str(e):
-                    raise Skipped(str(e)) from e
-                raise OSError(e) from e
-        elif key == "rakka_profile":
-            import rakka60atlas
-            try:
-                rakka60atlas.set_profile(int(value) - 1)
-            except rakka60atlas.RakkaError as e:
-                if "未找到" in str(e):
-                    raise Skipped(str(e)) from e
-                raise OSError(e) from e
-        elif key == "pad_profile":
-            import flydigi
-            try:
-                flydigi.set_profile(int(value))
-            except (flydigi.ServiceMissing, flydigi.ServiceBusy, flydigi.NoController) as e:
-                raise Skipped(e.reason) from e
-            except flydigi.FlydigiError as e:
-                raise OSError(e.reason) from e
+        elif (prof := caps.profile(key)) is not None:
+            self._write_cap(prof.write, int(value))
         elif key in MIC_KEYS:
             write_mic(key, value)
-        elif key == "noise_mode":
-            import arctis_nova
-            try:
-                arctis_nova.set_noise_mode(value)
-            except arctis_nova.ArctisError as e:
-                if "未找到" in str(e) or "未连接" in str(e):
-                    raise Skipped(str(e)) from e
-                raise OSError(e) from e
+        elif key == caps.NOISE_KEY:
+            self._write_cap(caps.write_noise, value)
+
+    @staticmethod
+    def _write_cap(fn, value) -> None:
+        """设备能力的写入：设备不在 → Skipped（之后补），写失败 → OSError。"""
+        try:
+            fn(value)
+        except caps.Absent as e:
+            raise Skipped(str(e)) from e
+        except caps.DeviceError as e:
+            raise OSError(str(e)) from e
 
     generic_original: dict = {}  # 通用驱动鼠标（罗技 / 雷蛇 / ROG）第一次写之前的轮询率：设备 key → Hz，退出 / 暂停时恢复
     generic_last: list = []      # 上次写通用驱动鼠标的结果（界面 / 日志用）
@@ -998,9 +950,6 @@ class Applier:
     def _set_dpi(self, value) -> None:
         """Pulsar、龙鳞（Omni 接收器）、雷蛇 Basilisk Mobile 当前档的 DPI 一起改（只改当前档的数值，不切档）；
         value = DPI_ORIGINAL 时把改过的鼠标写回原来的值。哪种鼠标没插着就跳过。"""
-        import pulsar_x2cl
-        import razer_hid
-        import rog_mouse
         if "dpi_original" not in self.__dict__:
             self.dpi_original = {}
         restoring = value == DPI_ORIGINAL
@@ -1009,12 +958,11 @@ class Applier:
             return
         rows: list[dict] = []
         before = dict(self.dpi_original)
-        for name, fn in (("Pulsar", pulsar_x2cl.set_dpi_all), ("ROG", rog_mouse.set_dpi_omni),
-                         ("雷蛇", razer_hid.set_dpi_native)):
+        for b in caps.MICE:
             try:
-                rows += [{**r, "brand": name} for r in fn(arg)]
+                rows += [{**r, "brand": b.name} for r in b.set_dpi(arg)]
             except Exception as e:  # noqa: BLE001  一种鼠标出错不影响另一种
-                rows.append({"brand": name, "key": name, "error": str(e)})
+                rows.append({"brand": b.name, "key": b.name, "error": str(e)})
         done = [r for r in rows if "new" in r]
         if done:
             self.last_dpi = (done[0]["old"], done[0]["new"])  # 提示卡上的「800 → 1600 DPI」
@@ -1045,46 +993,28 @@ class Applier:
         if not self._restoring:
             self._set_generic_polling(rate)
         if self.cfg.polling_backend == "pulsar_x2cl":
-            # Pulsar、华硕 Omni 接收器（龙鳞 ACE mini）、正式支持的雷蛇（Basilisk Mobile）都写；哪个没插着就跳过它
-            import pulsar_x2cl
-            import razer_hid
-            import rog_mouse
+            # 正式支持的鼠标（caps.MICE）都写；哪种没插着就跳过它。名字 "pulsar_x2cl" 是老配置里的叫法，留着不改
             done = offline = 0
             errors: list[str] = []
             absent: list[str] = []
-            try:
-                d, o = pulsar_x2cl.set_polling_rate(rate)
+            for b in caps.MICE:
+                try:
+                    d, o = b.set_polling(rate)
+                except caps.Absent as e:
+                    if str(e):
+                        absent.append(str(e))
+                    continue
+                except caps.DeviceError as e:
+                    errors.append(str(e) if b.name == "Pulsar" else f"{b.name}：{e}")
+                    continue
                 done += d
                 offline += o
-                # Pulsar 全部休眠时抛 PulsarOffline，走到这里至少设上了一只
-                log.info("  Pulsar 轮询率已设为 %dHz（%d 只，已读回确认%s）", rate, d, f"；{o} 只休眠" if o else "")
-            except pulsar_x2cl.PulsarOffline:
-                offline += 1
-            except pulsar_x2cl.PulsarError as e:
-                (absent if "未找到" in str(e) else errors).append(str(e))
-            try:
-                d, o = rog_mouse.set_polling_omni(rate)
-                done += d
-                offline += o
+                hz = b.effective(rate)
                 if d:
-                    log.info("  ROG（Omni 接收器）轮询率已设为 %dHz（%d 只，已读回确认%s）", min(rate, 1000) if rate > 1000 else rate,
-                             d, (f"；{o} 只休眠" if o else "") + ("；没有 8K 加速，最高 1000Hz" if rate > 1000 else ""))
+                    log.info("  %s 轮询率已设为 %dHz（%d 只，已读回确认%s）", b.name, hz, d,
+                             (f"；{o} 只休眠" if o else "") + (f"；最高 {hz}Hz" if hz < rate else ""))
                 elif o:
-                    log.info("  ROG（Omni 接收器）鼠标休眠，%dHz 稍后补设", rate)
-                else:
-                    absent.append("未找到华硕 Omni 接收器")
-            except (rog_mouse.RogError, OSError) as e:
-                errors.append(f"ROG：{e}")
-            try:
-                d, o = razer_hid.set_polling_native(rate)
-                done += d
-                offline += o
-                if d:
-                    log.info("  雷蛇轮询率已设为 %dHz（%d 只，已读回确认）", razer_hid.nearest_rate(rate), d)
-                elif o:
-                    log.info("  雷蛇鼠标休眠，%dHz 稍后补设", rate)
-            except (razer_hid.RazerError, OSError) as e:
-                errors.append(f"雷蛇：{e}")
+                    log.debug("  %s 鼠标休眠，%dHz 稍后补设", b.name, hz)  # 每 20 秒试一次，别刷屏；「跳过」那行已经写了
             if errors and not done:
                 raise OSError("；".join(errors))
             if not done and offline:
@@ -1185,6 +1115,44 @@ class Applier:
     demo_sonar_configs: list = []
 
     _skip_logged: dict  # 补应用时已经写过日志的跳过原因：key → 原因（__init__ 里建）
+    # 晚点降轮询率：切到轮询率更低的场景时先不降，等 drop_delay 秒；这期间切回来就一次都不用写。
+    # Pulsar 的轮询率写进鼠标的存储区，没有「只改当前、不保存」的命令；用户 12-12 ~ 12-24 的日志里平均每天写 100 次，
+    # 四成在 10 秒内又切了回去。升档照样马上写。默认 0 = 不等，界面按 ui.rate_drop_delay 设
+    drop_delay: float = 0
+    polling_hold: tuple[int, float] | None = None  # (要降到多少, 到点的 monotonic 时间)
+    hold_note: str = ""   # 这次切换：held = 轮询率稍后再降；kept = 还没降就切回来了；没有就是空。界面照样提示、记进最近切换
+
+    def _hold_drop(self, target: dict) -> None:
+        """这次是降档、而且要等：把目标改回现在的值，记下稍后要降到多少。
+        不知道现在是多少（刚启动 / 刚改了配置）、低电量封顶时不等。"""
+        had, self.polling_hold, self.hold_note = self.polling_hold, None, ""
+        now, want = self.current.get("polling_rate"), target.get("polling_rate")
+        if had and want == now:
+            self.hold_note = "kept"
+        if self.dry_run or not self.drop_delay or self.polling_cap or not now or not want or want >= now:
+            return
+        self.polling_hold = (want, time.monotonic() + self.drop_delay)
+        self.hold_note = "held"
+        target["polling_rate"] = now
+        log.info("  轮询率 %s -> %s：%g 秒后再降，切回来就不写", now, want, self.drop_delay)
+
+    def flush_hold(self) -> dict | None:
+        """到点了就真的降。返回 {old, new}；没到点 / 没设上返回 None（没设上的由补应用接着试）。"""
+        if self.polling_hold is None or time.monotonic() < self.polling_hold[1]:
+            return None
+        rate, old = self.polling_hold[0], self.current.get("polling_rate")
+        self.polling_hold = None
+        try:
+            self._set("polling_rate", rate)
+        except (Skipped, OSError) as e:
+            log.info("  轮询率 %s -> %s 没设上，稍后补: %s", old, rate, e)
+            if self.polling_pending is None:
+                self.unapplied = {**self.unapplied, "polling_rate": rate}
+            return None
+        self.current["polling_rate"] = rate
+        log.info("  %-26s %s -> %s（晚点降）", "polling_rate", old, rate)
+        return {"old": old, "new": rate}
+
     unapplied: dict = {}  # 上次应用时失败 / 跳过（设备没开、软件没运行）的项：key → 目标值；监控线程稍后补
 
     def apply(self, scene: Scene, exe: str = "", title: str = "", retry: bool = False) -> list[dict]:
@@ -1198,6 +1166,12 @@ class Applier:
             if self.polling_cap and rate > self.polling_cap:
                 rate = self.polling_cap  # 鼠标低电量：临时封顶（界面设置，默认关；充电 / 电量回来后取消）
             target["polling_rate"] = self._nearest_rate(rate)
+            if not retry:
+                self._hold_drop(target)
+                # 休眠的鼠标还欠着上一个场景的轮询率、这个场景又不用改：别等它醒来再补成上一个场景的
+                if (target["polling_rate"] == self.current.get("polling_rate")
+                        and self.polling_pending not in (None, target["polling_rate"])):
+                    self.polling_pending = None
         if not self.dry_run and "sonar_configs" in target and (not retry or "sonar_configs" in only) and (scene.settings.get("sonar_configs") or self._game_cfg):
             self._sync_sonar(set(target["sonar_configs"]))
         if "dpi" not in target and (isinstance(self.current.get("dpi"), int) or self.dpi_original):
@@ -1206,6 +1180,8 @@ class Applier:
         if any(k in changes for k in MIC_ORDER):  # 先切到手动，再写增益 / 压缩器 / 限幅器
             changes = {**{k: changes[k] for k in MIC_ORDER if k in changes},
                        **{k: v for k, v in changes.items() if k not in MIC_ORDER}}
+        if "polling_rate" in changes:  # 鼠标最先写：键盘切配置要等 0.15 秒读回，别让轮询率跟着等
+            changes = {"polling_rate": changes["polling_rate"], **changes}
         self.last_skipped: list[dict] = []  # 本次因设备没插 / 软件没开而跳过的项（界面显示用）
         # 补应用每 20 秒一次：过程只写调试级，补上了 / 跳过原因变了才写进日志（12-07 日志里同样的「跳过」刷了 170 次）
         lvl = logging.DEBUG if retry else logging.INFO
@@ -1213,24 +1189,29 @@ class Applier:
         results = []
         for k, v in changes.items():
             old = self.current.get(k)
-            log.log(lvl, "  %-26s %s -> %s", k, "?" if old is None else old, v)
+            seen = self.__dict__.setdefault("_skip_logged", {})
+            again = k in seen  # 上次就没设上（设备一直没插）：同样的话不每次切场景都写一遍，设上了再写
+            log.log(logging.DEBUG if again else lvl, "  %-26s %s -> %s", k, "?" if old is None else old, v)
             try:
                 self._set(k, v)
                 self.current[k] = v
                 if k == "mic_auto_level" and v:
                     self.current.pop("mic_gain", None)  # 自动电平会自己调增益：之后要手动值时重新写
                 results.append({"key": k, "old": old, "new": v, "ok": True, "error": None})
+                seen.pop(k, None)
                 if retry:
                     log.info("补应用【%s】%s -> %s", scene.name, k, v)
+                elif again:
+                    log.info("  %-26s %s -> %s（之前没设上）", k, "?" if old is None else old, v)
             except Skipped as e:
-                if not retry or self._skip_logged.get(k) != str(e):
+                if seen.get(k) != str(e):
                     log.info("  %s 跳过: %s", k, e)
-                self._skip_logged[k] = str(e)
+                seen[k] = str(e)
                 self.last_skipped.append({"key": k, "new": v, "reason": str(e)})
             except OSError as e:
-                if not retry or self._skip_logged.get(k) != str(e):
+                if not retry or seen.get(k) != str(e):
                     log.error("  设置 %s 失败: %s", k, e)
-                self._skip_logged[k] = str(e)
+                seen[k] = str(e)
                 results.append({"key": k, "old": old, "new": v, "ok": False, "error": str(e)})
         if self.current.get("dpi") == DPI_ORIGINAL:
             self.current.pop("dpi", None)
@@ -1279,8 +1260,11 @@ class Applier:
             return {**res, "ok": False, "error": str(e), "skipped": True,
                     "wait_text": isinstance(e, ime.ImeNoTextBox), "final": isinstance(e, ime.ImeRefused)}
         except Exception as e:  # noqa: BLE001  ImeError / COM 出错：不影响其他设置
-            log.error("  切换输入法失败: %s", e)
-            return {**res, "ok": False, "error": str(e)}
+            slow = isinstance(e, ime.ImeSlow)
+            if slow:  # 请求已经发出去，窗口迟早会处理：离开场景时照样要换回来
+                self.ime_forced_us = mode == "us"
+            log.log(logging.INFO if slow else logging.ERROR, "  切换输入法%s: %s", "还没生效，稍后再看" if slow else "失败", e)
+            return {**res, "ok": False, "error": str(e), "slow": slow}
         self.ime_forced_us = mode == "us"
         if changed:
             log.info("  输入法 -> %s", mode)
@@ -1302,6 +1286,7 @@ class Applier:
         return True
 
     def restore(self) -> None:
+        self.polling_hold = None  # 暂停 / 退出：马上回到默认场景的轮询率，不等
         if self.dry_run or not self.original:
             return
         log.info("恢复原始设置…")
@@ -1333,30 +1318,13 @@ class Applier:
                 self._set("sonar_configs", sc)
             except (OSError, Skipped) as e:
                 log.warning("恢复 Sonar 配置失败: %s", e)
-        nm = self.baseline.get("noise_mode")
-        if nm and self.current.get("noise_mode") != nm:
-            try:
-                self._set("noise_mode", nm)
-            except (OSError, Skipped) as e:
-                log.warning("恢复耳机降噪模式失败: %s", e)
-        kp = self.baseline.get("keyboard_profile")
-        if kp and self.current.get("keyboard_profile") != kp:
-            try:
-                self._set("keyboard_profile", kp)
-            except (OSError, Skipped) as e:
-                log.warning("恢复键盘配置失败: %s", e)
-        rp = self.baseline.get("rakka_profile")
-        if rp and self.current.get("rakka_profile") != rp:
-            try:
-                self._set("rakka_profile", rp)
-            except (OSError, Skipped) as e:
-                log.warning("恢复 Rakka 键盘配置失败: %s", e)
-        pp = self.baseline.get("pad_profile")
-        if pp and self.current.get("pad_profile") != pp:
-            try:
-                self._set("pad_profile", pp)
-            except (OSError, Skipped) as e:
-                log.warning("恢复飞智手柄配置失败: %s", e)
+        for key, what in ((caps.NOISE_KEY, "耳机降噪模式"), *((p.key, f"{p.name}板载配置") for p in caps.PROFILES)):
+            v = self.baseline.get(key)
+            if v and self.current.get(key) != v:
+                try:
+                    self._set(key, v)
+                except (OSError, Skipped) as e:
+                    log.warning("恢复%s失败: %s", what, e)
         # 麦克风：全局设置（默认场景里的值）是用户自己选的，退出后保留；没设全局的项恢复成启动时的状态
         final = {k: self.cfg.default.settings.get(k, self.baseline.get(k)) for k in MIC_KEYS}
         final = {k: v for k, v in final.items() if v is not None}
@@ -1394,6 +1362,8 @@ SHELL_TRANSIENT_CLASSES = {"Shell_TrayWnd", "Shell_SecondaryTrayWnd", "XamlExplo
 
 
 def is_transient(exe: str, cls: str) -> bool:
+    if cls == "Ghost":  # 程序没响应时系统盖上去的替身窗口，认不出是谁的：保持当前场景，别把卡了一下的游戏当成已经切走
+        return True
     e = (exe or "").lower()
     return e in SHELL_TRANSIENT_PROCS or (e == "explorer.exe" and cls in SHELL_TRANSIENT_CLASSES)
 
@@ -1426,14 +1396,16 @@ class Monitor(threading.Thread):
     RETRY_FOR = 5 * 60  # …切换后这么久内一直补；之后只在设备插上 / 开机时补（hotplug）
 
     IME_RETRY_FOR = 3.0  # 窗口刚激活时焦点可能还没落到输入框：没切成的话这么久（秒）内每轮再试
+    IME_SLOW_WAITS = (0.5, 1, 2, 4, 8)  # 窗口还没处理换布局的请求：隔这么久（秒）各再试一次，都不行才放弃
     FAST_FOR, FAST_TICK = 1.5, 0.1  # 前台一换（系统通知）：这么久内改成每 0.1 秒看一次，切换更快
 
     def __init__(self, cfg: Config, applier: Applier, on_switch=None, on_foreground=None,
-                 foreground_fn=None, on_retry=None, hwnd_fn=None, game_fn=None, on_ime=None) -> None:
+                 foreground_fn=None, on_retry=None, hwnd_fn=None, game_fn=None, on_ime=None, on_rate=None) -> None:
         super().__init__(daemon=True, name="scene-monitor")
         self.cfg, self.applier = cfg, applier
         self.on_switch, self.on_foreground = on_switch, on_foreground
         self.on_ime = on_ime  # on_ime(exe, result)：没切场景、只是换了窗口时切了输入法（界面弹「中 / EN / US」小提示）
+        self.on_rate = on_rate    # on_rate(old, new)：等够时间后真的降了轮询率（没切场景）
         self.on_retry = on_retry  # on_retry(scene, results)：补上了之前没设上的项（只在有补上的时候回调）
         self._fix_until = self._last_fix = 0.0
         self._active_exe = self._active_title = ""
@@ -1446,6 +1418,7 @@ class Monitor(threading.Thread):
         self._games = None
         self.game_reason: str | None = None  # 当前前台认成游戏的原因（界面显示用）
         self._ime_hwnd, self._ime_until = 0, 0.0  # 输入法已处理的窗口 / 没切成的话试到什么时候
+        self._ime_slow, self._ime_next = 0, 0.0   # 窗口反应慢：试过几次 / 下次什么时候试
         self._ime_wait = 0          # 焦点不在输入框、等用户点进去的窗口（顶层）
         self._ime_focus_hit = False  # 那个窗口里焦点换了：再切一次
         self._fg_evt = threading.Event()    # 前台窗口换了（ForegroundHook 设置）
@@ -1481,7 +1454,8 @@ class Monitor(threading.Thread):
                 log.exception("on_ime 回调出错")
 
     def _ime_due(self) -> bool:
-        return (self._hwnd != self._ime_hwnd or time.monotonic() < self._ime_until
+        now = time.monotonic()
+        return (self._hwnd != self._ime_hwnd or (self._ime_next <= now and now < self._ime_until)
                 or (self._ime_focus_hit and self._ime_wait == self._hwnd))
 
     def _on_focus(self, hwnd: int) -> None:
@@ -1601,6 +1575,7 @@ class Monitor(threading.Thread):
         if new_window or self._hwnd != self._ime_hwnd:
             self._ime_hwnd, self._ime_until = self._hwnd, time.monotonic() + self.IME_RETRY_FOR
             self._ime_skip = None
+            self._ime_slow, self._ime_next = 0, 0.0
             self._ime_wait, self._ime_focus_hit = 0, False
         elif self._ime_focus_hit and self._ime_wait == self._hwnd:
             self._ime_focus_hit = False  # 等的窗口里焦点换了（可能点进了输入框）：切一次
@@ -1619,7 +1594,14 @@ class Monitor(threading.Thread):
         except Exception:  # noqa: BLE001
             log.exception("切换输入法出错")
             r = None
-        if r is None or r["ok"] or not r.get("skipped") or r.get("final"):
+        if r is not None and r.get("slow") and self._ime_slow < len(self.IME_SLOW_WAITS):
+            self._ime_next = time.monotonic() + self.IME_SLOW_WAITS[self._ime_slow]
+            self._ime_until = self._ime_next + 5  # 到点之后要留出时间让主循环轮到
+            self._ime_slow += 1
+            self._ime_skip = None
+        elif r is None or r["ok"] or not r.get("skipped") or r.get("final"):
+            if r is not None and r.get("slow"):
+                log.warning("输入法：%s 试了 %d 次还是没切成，放弃（%s）", self._fg_exe or "?", self._ime_slow + 1, r["error"])
             self._ime_until = 0.0  # 切成了 / 本来就是 / 真失败了 / 输入框不收（密码框）：这个窗口不再试
             self._ime_skip = None
             self._ime_wait = 0
@@ -1647,6 +1629,9 @@ class Monitor(threading.Thread):
             elif (self.applier.unapplied and self.active is not None
                   and time.monotonic() < self._fix_until and time.monotonic() - self._last_fix >= self.RETRY_EVERY):
                 self._retry()
+            dropped = self.applier.flush_hold()
+            if dropped and self.on_rate:
+                self.on_rate(dropped["old"], dropped["new"])
             if self.applier.polling_pending is not None and time.monotonic() - last_retry > 20:
                 last_retry = time.monotonic()
                 if self.applier.retry_pending_polling():

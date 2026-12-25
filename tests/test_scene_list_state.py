@@ -105,8 +105,8 @@ class UiTest(unittest.TestCase):
 
     def test_keyboard_switch_and_use(self):
         """键盘详情配置行：「切到这套」马上切（演示模式），「用于…」勾选场景。"""
-        card = self.w.devices.keyboard_card
-        self.w.ctl.read_keyboard()
+        card = self.w.devices.kb_cards["keyboard"]
+        self.w.ctl.read_kb("keyboard")
         self.assertTrue(self.wait(lambda: "current" in card.info))
         cur = card.info["current"]
         self.assertFalse(card.row_switch[cur].isVisibleTo(card), "正在用的那套不放按钮")

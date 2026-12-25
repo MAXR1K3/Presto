@@ -355,9 +355,9 @@ class UiTest(unittest.TestCase):
             import shiboken6
             tile_arts = [a for a in self.ui.DeviceArt._all if shiboken6.isValid(a) and a.stem == "keyboard"]
             self.assertTrue(tile_arts and all(a.has_image() for a in tile_arts))
-            self.assertTrue(self.w.devices.keyboard_card.reset_btn.isVisibleTo(self.w.devices.keyboard_card))
+            self.assertTrue(self.w.devices.kb_cards["keyboard"].reset_btn.isVisibleTo(self.w.devices.kb_cards["keyboard"]))
             # 只自动下一次：用户恢复默认后不会再自己下回来
-            self.w.devices.keyboard_card.reset_image()
+            self.w.devices.kb_cards["keyboard"].reset_image()
             self.assertIsNone(self.ui.custom_device_image("keyboard"))
             self.auto("keyboard")
             self.QTest.qWait(200)
@@ -420,8 +420,8 @@ class UiTest(unittest.TestCase):
         mic = self.w.devices.mic_card
         self.assertTrue(hasattr(mic, "web_btn") and hasattr(mic, "img_btn"))
         self.assertIn("shure.com.cn", mic.web_btn.toolTip())
-        self.assertIn("meletrix.com", self.w.devices.keyboard_card.web_btn.toolTip())
-        self.assertIn("rakka.dev", self.w.devices.rakka_card.web_btn.toolTip())
+        self.assertIn("meletrix.com", self.w.devices.kb_cards["keyboard"].web_btn.toolTip())
+        self.assertIn("rakka.dev", self.w.devices.kb_cards["rakka"].web_btn.toolTip())
         product_on("#ffffff").save(str(self.data / "mic_image.png"))
         self.ui.DeviceArt.reload_stem("mic")
         mic.reset_btn.show()

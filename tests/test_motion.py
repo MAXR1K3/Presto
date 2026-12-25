@@ -224,7 +224,7 @@ class MotionTest(unittest.TestCase):
         w = self.w
         w.switchTo(w.devices)
         w.devices.open_detail("keyboard")
-        kb = w.devices.keyboard_card
+        kb = w.devices.kb_cards["keyboard"]
         self.assertTrue(self.wait_until(lambda: bool(kb.info), 3000))
         self.QTest.qWait(300)
         info = dict(kb.info)

@@ -227,6 +227,27 @@ class RunTest(unittest.TestCase):
                                                      {"index": 2, "polling_rate": 2000, "rates": [1000, 2000]}]}),
                          (2000, [1000, 2000]))
 
+    def test_measured_rate_decides(self):
+        """读回一致但实际跑的是另一档（档位编码猜错）：不能算通过。"""
+        def run(measure, **kw):
+            sim = av.SimPolling("雷蛇", rate=1000, rates=[125, 500, 1000], **kw)
+            return sim, av.run_builtin({"driver": "razer"}, drv=sim, settle=0, measure=measure)["items"][0]
+        self.assertEqual(run(lambda v: v * 0.97)[1]["verdict"], "pass")
+        sim, it = run(lambda v: v * 2)
+        self.assertEqual((it["verdict"], it["restored"], sim.rate), ("unreal", True, 1000))
+        self.assertIn("设成 500 Hz、读回一致，实测约 1000 Hz", it["error"])
+        sim, it = run(lambda v: None)
+        self.assertEqual((it["verdict"], it["restored"], len(it["tests"])), ("unmeasured", True, 1), "没晃就不接着测后面的档")
+        asked = []
+        self.assertEqual(run(lambda v: asked.append(v), broken=True)[1]["verdict"], "mismatch")
+        self.assertEqual(asked, [], "读回都对不上，不用实测")
+        res = av.run_file(demo(), VXE, link=av.SimLink(demo()), measure=lambda v: v)
+        self.assertEqual([("measured" in i["tests"][0]) for i in res["items"]], [True, False, False], "只有轮询率要实测")
+        rep = ar.build({"vid": 0x3554, "pid": 0xF58A, "collections": []}, software=[])
+        rep["verify"] = [av.run_builtin({"driver": "razer"}, drv=av.SimPolling("雷蛇"), settle=0, measure=lambda v: v * 2)]
+        self.assertIn("500→500（实测 1000✗）", ar.text(rep))
+        self.assertIn("实测对不上", ar.text(rep))
+
     def test_builtin_only_for_known_readonly_drivers(self):
         self.assertIsNone(av.builtin_driver({"driver": ""}))
         self.assertIsNone(av.builtin_driver({"driver": "shure_mv7"}))
@@ -338,6 +359,55 @@ class UiTest(unittest.TestCase):
         self.assertEqual(dlg.page, "send")
         dlg.back_btn.click()
         self.assertEqual(dlg.page, "test")
+        dlg.deleteLater()
+
+    def test_real_mode_measures_only_this_mouse(self):
+        """真机流程：收 Raw Input、只数正在测的这只、测完停收；没晃可以重新测，第二次还没测成就放行。"""
+        import threading
+
+        import rate_meter
+        calls, stop = [], threading.Event()
+        names = {1: r"\\?\HID#VID_1532&PID_00C0&MI_00#7", 2: r"\\?\HID#VID_046D&PID_C547&MI_00#8"}
+        sim = av.SimPolling("雷蛇", rate=1000, rates=[500, 1000])
+        moving = {"dev": 2}
+
+        def feed(cb):
+            calls.append("start")
+            stop.clear()
+
+            def loop():
+                t = time.perf_counter()
+                while not stop.is_set():      # 按鼠标现在的轮询率送事件
+                    n = time.perf_counter()
+                    while t < n:
+                        cb(moving["dev"])
+                        t += 1 / sim.rate
+                    time.sleep(0.002)
+            threading.Thread(target=loop, daemon=True).start()
+
+        def unfeed():
+            calls.append("stop")
+            stop.set()
+        orig = rate_meter.RateMeter.measure
+        with patch.object(self.ui, "IS_WIN", True), patch.object(self.ui, "raw_device_name", names.get), \
+                patch.object(rate_meter, "MAX_GAP", 0.4), \
+                patch.object(self.w, "start_raw_input", feed), patch.object(self.w, "stop_raw_input", unfeed), \
+                patch.object(av, "builtin_driver", lambda g: sim), \
+                patch.object(rate_meter.RateMeter, "measure", lambda m, only, **k: orig(m, only, **{**k, "timeout": 5.0 if moving["dev"] == 1 else 1.5})):
+            dlg = self.ui.AdaptDialog(self.group("demo-razer"), self.w, demo=False, data_dir=self.data / "measure")
+            dlg.show_page("test")
+            dlg.start_test()
+            self.assertTrue(self.wait_for(lambda: not dlg.testing, 15))
+            self.assertEqual(dlg.verify_results["builtin"]["unmeasured"], 1, "晃的是别的鼠标，不算")
+            self.assertEqual((calls, dlg.yesButton.text()), (["start", "stop"], "重新测"))
+            moving["dev"] = 1
+            dlg.start_test()
+            self.assertTrue(self.wait_for(lambda: not dlg.testing, 15))
+            res = dlg.verify_results["builtin"]
+            self.assertEqual((res["pass"], res["restored"], sim.rate), (1, True, 1000), res)
+            self.assertEqual(rate_meter.nearest_tier(res["items"][0]["tests"][0]["measured"]), 500)
+            self.assertEqual(dlg.yesButton.text(), "下一步：发送")
+            dlg.done(0)
         dlg.deleteLater()
 
     def test_real_mode_needs_signature_and_saves_results(self):

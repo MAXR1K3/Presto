@@ -165,6 +165,12 @@ def read_profiles() -> dict:
         return {"current": cur, "names": names}
 
 
+def current_profile() -> int:
+    """当前配置（0 起），只发一条读命令。"""
+    with Rakka60Atlas() as kb:
+        return kb.current_profile()
+
+
 def set_profile(n: int) -> bool:
     with Rakka60Atlas() as kb:
         return kb.set_profile(n)

@@ -7,7 +7,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 SRC="$(dirname "$HERE")"
 DL="${DL:-/home/user/build/dl}"            # python-3.12.10.nupkg 和 wheels/ 所在目录
 OUT="${OUT:-$SRC/dist}"
-VERSION="1.1"
+VERSION="1.2"
 FILEVER="$VERSION"; while [ "$(tr -dc . <<<"$FILEVER" | wc -c)" -lt 3 ]; do FILEVER="$FILEVER.0"; done  # 安装程序的文件版本要正好四段
 WORK="$(mktemp -d)"
 STAGE="$WORK/MouseSceneSwitcher"
@@ -54,7 +54,7 @@ rm -rf "$SP/qframelesswindow/webengine"
 if [ -e "$SP/qfluentwidgets" ]; then echo "错误：wheels 里还有 Fluent Widgets，请删掉再打包" >&2; exit 1; fi
 
 echo "==> 程序文件"
-cp "$SRC/mouse_switcher.pyw" "$SRC/ui_kit.py" "$SRC/ui_icons.py" "$SRC/scene_switcher.py" "$SRC/pulsar_x2cl.py" "$SRC/arctis_nova.py" "$SRC/product_images.py" "$SRC/sonar.py" "$SRC/game_locator.py" "$SRC/tokens.py" "$SRC/babao60he.py" "$SRC/rakka60atlas.py" "$SRC/hidio.py" "$SRC/drivers.py" "$SRC/logitech_hidpp.py" "$SRC/razer_hid.py" "$SRC/rog_mouse.py" "$SRC/shure_mv7.py" "$SRC/mic_test.py" "$SRC/mouse_runtime.py" "$SRC/ime.py" "$SRC/game_detect.py" "$SRC/adapt_report.py" "$SRC/adapt_capture.py" "$SRC/adapt_capture.js" "$SRC/adapt_verify.py" "$SRC/report_send.py" "$SRC/updater.py" "$SRC/brand_logos.py" "$SRC/gamepad.py" "$SRC/flydigi.py" "$SRC/pad_test.py" "$SRC/flydigi_art.py" "$SRC/flydigi_config.py" "$SRC/diag_export.py" "$STAGE/app/"
+cp "$SRC/mouse_switcher.pyw" "$SRC/ui_kit.py" "$SRC/ui_icons.py" "$SRC/scene_switcher.py" "$SRC/device_caps.py" "$SRC/rate_meter.py" "$SRC/compx_mouse.py" "$SRC/pulsar_x2cl.py" "$SRC/arctis_nova.py" "$SRC/product_images.py" "$SRC/sonar.py" "$SRC/game_locator.py" "$SRC/tokens.py" "$SRC/babao60he.py" "$SRC/rakka60atlas.py" "$SRC/hidio.py" "$SRC/drivers.py" "$SRC/logitech_hidpp.py" "$SRC/razer_hid.py" "$SRC/rog_mouse.py" "$SRC/shure_mv7.py" "$SRC/mic_test.py" "$SRC/mouse_runtime.py" "$SRC/ime.py" "$SRC/game_detect.py" "$SRC/adapt_report.py" "$SRC/adapt_capture.py" "$SRC/adapt_capture.js" "$SRC/adapt_verify.py" "$SRC/report_send.py" "$SRC/updater.py" "$SRC/brand_logos.py" "$SRC/gamepad.py" "$SRC/flydigi.py" "$SRC/pad_test.py" "$SRC/flydigi_art.py" "$SRC/flydigi_config.py" "$SRC/diag_export.py" "$STAGE/app/"
 cp "$HERE/default_config.toml" "$STAGE/app/config.toml"
 cp "$HERE/使用说明.txt" "$SRC/LICENSE" "$STAGE/"
 cp -r "$SRC/licenses" "$STAGE/licenses"

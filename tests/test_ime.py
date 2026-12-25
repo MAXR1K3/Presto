@@ -7,7 +7,7 @@ import sys
 import types
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -28,6 +28,9 @@ class FakeIme(types.ModuleType):
         pass
 
     class ImeError(Exception):
+        pass
+
+    class ImeSlow(ImeError):
         pass
 
     class ImeNoTextBox(ImeSkipped):
@@ -264,6 +267,34 @@ class TextBoxTest(Base):
         mon._on_focus(101)
         self.assertFalse(mon._ime_due(), "切成之后焦点再变也不抢（用户自己按 Shift 换的）")
 
+    def test_slow_window_is_retried_later(self):
+        """游戏正在加载、还没处理换布局的请求：隔 0.5 / 1 / 2 / 4 / 8 秒再试，以前一次没成就不管了。"""
+        clock = [100.0]
+        with patch.object(core.time, "monotonic", lambda: clock[0]):
+            mon = self.make()
+            self.ime.apply = Mock(side_effect=self.ime.ImeSlow("读回不是美式键盘"))
+            mon._ime(self.scene("终端"))
+            self.assertTrue(self.ap.ime_forced_us, "请求已经发出去了：离开场景要换回来")
+            self.assertFalse(mon._ime_due(), "不马上再试")
+            clock[0] += 0.6
+            self.assertTrue(mon._ime_due())
+            self.ime.apply = Mock(return_value=True)
+            self.assertTrue(mon._ime(self.scene("终端"))["ok"])
+            clock[0] += 30
+            self.assertFalse(mon._ime_due(), "切成了就不再动")
+
+    def test_slow_window_gives_up(self):
+        clock = [100.0]
+        with patch.object(core.time, "monotonic", lambda: clock[0]):
+            mon = self.make()
+            self.ime.apply = Mock(side_effect=self.ime.ImeSlow("读回不是美式键盘"))
+            mon._ime(self.scene("终端"))
+            for _ in range(600):
+                clock[0] += 0.1
+                if mon._ime_due():
+                    mon._ime(self.scene("终端"))
+            self.assertEqual(self.ime.apply.call_count, 1 + len(mon.IME_SLOW_WAITS))
+
     def test_refused_tries_once(self):
         mon = self.make()
         self.ime.raise_next = self.ime.ImeRefused("密码框")
@@ -364,6 +395,7 @@ class TransientTest(Base):
     def test_file_explorer_still_counts(self):
         self.assertFalse(core.is_transient("explorer.exe", "CabinetWClass"))
         self.assertTrue(core.is_transient("SearchHost.exe", ""))
+        self.assertTrue(core.is_transient("", "Ghost"), "程序没响应时的替身窗口：保持当前场景")
 
 
 class UiTest(unittest.TestCase):
@@ -426,8 +458,8 @@ class UiTest(unittest.TestCase):
         self.w.ui["ime_toast"] = True
 
     def test_texts(self):
-        self.assertIn("输入法 美式键盘", self.ui.describe_settings({"ime_mode": "us"}, [], []))
-        self.assertIn("中文", self.ui.scene_tags({"ime_mode": "zh"}, [], []))
+        self.assertIn("输入法 美式键盘", self.ui.describe_settings({"ime_mode": "us"}, {}))
+        self.assertIn("中文", self.ui.scene_tags({"ime_mode": "zh"}, {}))
 
 
 if __name__ == "__main__":

@@ -61,6 +61,11 @@ class ImeNoTextBox(ImeSkipped):
     等用户点进输入框（焦点变化）再切一次，不用定时瞎试。"""
 
 
+class ImeSlow(ImeError):
+    """换布局的请求已经发出去了，窗口还没处理（游戏刚启动 / 正在加载时常见）。过一会儿再看，不能就此算完：
+    12-12 ~ 12-25 的日志里进游戏切美式键盘 675 次、38 次卡在这里，以前不再试，那一局就一直是中文输入法。"""
+
+
 class ImeTimeout(ImeError):
     """输入法窗口没在 100 毫秒内回话（游戏、管理员窗口、卡住的程序）。apply 里按焦点再分类。"""
 
@@ -370,6 +375,13 @@ def _target(top: int) -> tuple[int, int]:
     return hwnd, tid
 
 
+def _post_failed() -> Exception:
+    err = ctypes.get_last_error()
+    if err == 5:  # 拒绝访问：窗口所属的程序以管理员身份运行，或者已经卡死（系统的 Ghost 替身窗口）
+        return ImeRefused("没有权限（这个程序以管理员身份运行）")
+    return ImeError(f"发送切换请求失败（{err}）")
+
+
 def _request_lang(top: int, lang: int) -> bool:
     """让焦点窗口的线程换到某种语言的键盘布局（WM_INPUTLANGCHANGEREQUEST），等读回。
     返回 True = 本来就是。真机发现：窗口切成美式键盘后，TSF 的会话输入法仍报告「微信输入法」，
@@ -381,12 +393,12 @@ def _request_lang(top: int, lang: int) -> bool:
     if hkl is None:
         raise ImeSkipped("没有安装中文（简体）输入法")
     if not user32.PostMessageW(hwnd, WM_INPUTLANGCHANGEREQUEST, 0, hkl):
-        raise ImeError(f"发送切换请求失败（{ctypes.get_last_error()}）")
+        raise _post_failed()
     for _ in range(15):
         time.sleep(0.02)
         if thread_layout(tid) & 0xFFFF == lang:
             return False
-    raise ImeError("换回中文布局后读回不是中文")
+    raise ImeSlow("换回中文布局后读回不是中文")
 
 
 def _apply_chinese(top: int, chinese: bool) -> bool:
@@ -430,12 +442,12 @@ def _apply_us(top: int) -> bool:
     if thread_layout(tid) == US_LAYOUT:
         return False
     if not user32.PostMessageW(hwnd, WM_INPUTLANGCHANGEREQUEST, 0, US_LAYOUT):
-        raise ImeError(f"发送切换请求失败（{ctypes.get_last_error()}）")
+        raise _post_failed()
     for _ in range(10):
         time.sleep(0.02)
         if thread_layout(tid) == US_LAYOUT:
             return True
-    raise ImeError("切换后读回不是美式键盘")
+    raise ImeSlow("切换后读回不是美式键盘")
 
 
 def snapshot() -> dict | None:

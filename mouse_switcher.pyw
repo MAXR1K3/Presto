@@ -20,6 +20,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 from PySide6.QtCore import (Property, QAbstractNativeEventFilter, QEasingCurve, QElapsedTimer, QEvent, QObject, QProcess, QParallelAnimationGroup, QPoint, QPointF, QRect,
                             QPropertyAnimation, QRectF, QSequentialAnimationGroup, QSize, Qt, QTimer, QUrl, QVariantAnimation, Signal)
@@ -31,6 +32,7 @@ from PySide6.QtWidgets import (QAbstractButton, QAbstractItemView, QApplication,
                                QStyleOptionViewItem, QSystemTrayIcon, QVBoxLayout, QWidget)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import device_caps as caps  # noqa: E402
 import scene_switcher as core  # noqa: E402
 import tokens as tk  # noqa: E402
 import ui_kit  # noqa: E402
@@ -43,10 +45,11 @@ from ui_kit import (BodyLabel, CaptionLabel, ComboBox, CompactSpinBox, DisplayLa
                     Theme, TitleLabel, ToolTipFilter, TransparentDropDownPushButton, TransparentPushButton,
                     TransparentToolButton, isDarkTheme, qconfig, setFont, setTheme, themeColor)
 import mouse_runtime  # noqa: E402
+import rate_meter  # noqa: E402
 
 APP_NAME = "Presto"  # 显示名（原名「鼠标场景切换」）；内部标识 APP_ID 不变，配置 / 启动项都靠它
 APP_ID = "MouseSceneSwitcher"
-VERSION = "1.1"
+VERSION = "1.2"
 APP_DIR = Path(__file__).resolve().parent
 # 打包版由启动器设置 MSW_DATA_DIR：便携版 = 程序目录\data，安装版 = %APPDATA%\MouseSceneSwitcher
 DATA_DIR = Path(os.environ.get("MSW_DATA_DIR") or APP_DIR)
@@ -57,8 +60,7 @@ if not CONFIG_PATH.exists() and (APP_DIR / "config.toml").exists():
     shutil.copyfile(APP_DIR / "config.toml", CONFIG_PATH)  # 首次运行：复制默认配置
 RATES = [125, 250, 500, 1000, 2000, 4000, 8000]
 # 按固定型号做的设备卡片 → 场景里用到它的字段。这台电脑没见过、场景也没设过的，界面上不给它留位置
-SEEN_FIELDS = {"headset": ("noise_mode",), "keyboard": ("keyboard_profile",), "rakka": ("rakka_profile",),
-               "flydigi": ("pad_profile",)}
+SEEN_FIELDS = {"headset": (caps.NOISE_KEY,), **{p.card: (p.key,) for p in caps.PROFILES}}
 IS_WIN = sys.platform == "win32"
 UI_DEFAULTS = {"toast": True, "toast_seconds": 3.0, "toast_position": "右下角",
                "start_monitoring": True, "close_to_tray": True, "theme": "跟随系统",
@@ -67,6 +69,7 @@ UI_DEFAULTS = {"toast": True, "toast_seconds": 3.0, "toast_position": "右下角
                "device_toast": True, "mic_autocheck": True, "ime_toast": True,
                "toast_size": "标准", "toast_material": "液态玻璃", "toast_opacity": 0.35,  # 提示卡外观（11-30 用户选的默认）
                "low_mouse": 15, "low_headset": 13, "low_pad": 20, "low_cap": 0,  # 低电量提醒阈值（0 = 不提醒）；低电量封顶轮询率（0 = 不降）
+               "rate_drop_delay": 30,  # 切到轮询率更低的场景时等几秒再降（0 = 马上降），少写几次鼠标
                "experimental_write": False,  # 给没有真机验证的外设（罗技 / 雷蛇 / ROG）写轮询率，默认关
                "update_check": True, "update_last": 0, "update_told": "",  # 每天查一次新版本；上次查的时间；已提示过的版本
                "seen_devices": [], "mouse_max_rate": 0}  # 这台电脑上见过的固定型号设备；见过的鼠标最高能设的轮询率（0 = 还没读到）
@@ -75,6 +78,7 @@ TOAST_MATERIAL_CHOICES = [("液态玻璃（默认）", "液态玻璃"), ("不透
 LOW_MOUSE_CHOICES = [("不提醒", 0), ("10%", 10), ("15%（默认）", 15), ("20%", 20), ("30%", 30)]
 LOW_HEADSET_CHOICES = [("不提醒", 0), ("最后一档 13%（默认）", 13), ("倒数第二档 25%", 25)]  # 耳机电量是 8 档
 LOW_PAD_CHOICES = [("不提醒", 0), ("最后一档 20%（默认）", 20), ("倒数第二档 40%", 40)]  # 飞智手柄电量是 5 档
+DROP_DELAY_CHOICES = [("马上降", 0), ("等 10 秒", 10), ("等 30 秒（默认）", 30), ("等 1 分钟", 60)]
 LOW_CAP_CHOICES = [("不降（默认）", 0), ("降到 2000 Hz", 2000), ("降到 1000 Hz", 1000), ("降到 500 Hz", 500)]
 # (显示名, 字体族名)；设置里只列出本机已安装的
 FONT_CHOICES = [("微软雅黑 UI（推荐）", "Microsoft YaHei UI"), ("微软雅黑", "Microsoft YaHei"),
@@ -444,6 +448,7 @@ def demo_battery_history(rt, hrt, now: float) -> None:
 
 class Controller(QObject):
     switched = Signal(object, str, list)     # scene, exe, results
+    rate_dropped = Signal(int, int)          # 原来, 现在：离开高轮询率场景、等够时间后降了轮询率（没切场景）
     retried = Signal(object, list)           # scene, results：补上了之前没设上的项（设备后来才开机等）
     ime_switched = Signal(str, str)          # exe, 输入法（zh / en / us）：同一场景里换窗口时切了输入法
     foreground = Signal(str)
@@ -452,8 +457,7 @@ class Controller(QObject):
     _manual_req = Signal(str, object)        # 后台线程切完：回界面线程记「手动」
     mouse_info = Signal(object)             # dict（read_info 的结果，或 {"error": ...}）
     headset_info = Signal(object)           # dict（arctis_nova.read_status 的结果，或 {"error": ...}）
-    keyboard_info = Signal(object)          # dict（babao60he.read_profiles 的结果，或 {"error": ...}）
-    rakka_info = Signal(object)             # dict（rakka60atlas.read_profiles 的结果，或 {"error": ...}）
+    kb_info = Signal(str, object)           # 哪把键盘（caps 的 card）, dict（read_profiles 的结果，或 {"error": ...}）
     other_devices = Signal(object)          # dict：{"groups": drivers.scan() 的结果（含只读读数）} 或 {"error": ...}
     gamepad_info = Signal(object)           # dict：{"pads": gamepad.pads() 的结果} 或 {"error": ...}
     log_line = Signal(str, int)
@@ -495,6 +499,7 @@ class Controller(QObject):
         self.switched.connect(lambda *a: self.clear_manual())
         self.running_changed.connect(lambda *a: self.clear_manual())
         self.retried.connect(lambda sc, res: self._remember(sc, "", res))
+        self.rate_dropped.connect(lambda _old, new: setattr(self, "current_rate", new))
 
     @property
     def running(self) -> bool:
@@ -527,11 +532,13 @@ class Controller(QObject):
         cfg = core.parse_config(self.raw)
         self.applier = core.Applier(cfg, dry_run=self.demo)
         self.applier.polling_cap = self.polling_cap
+        self.applier.drop_delay = self.drop_delay()
         self.monitor = core.Monitor(
             cfg, self.applier, foreground_fn=self._demo_fg() if self.demo else None,
             on_switch=lambda sc, exe, title, res: self.switched.emit(sc, exe, res),
             on_foreground=self._on_fg, on_retry=lambda sc, res: self.retried.emit(sc, res),
-            on_ime=lambda exe, r: self.ime_switched.emit(exe, r["new"]))
+            on_ime=lambda exe, r: self.ime_switched.emit(exe, r["new"]),
+            on_rate=lambda old, new: self.rate_dropped.emit(old or 0, new))
         self._apply_pin(cfg)
         self.monitor.start()
         log.info("开始监控%s", "（演示模式，不修改任何设置）" if self.demo else "")
@@ -554,6 +561,17 @@ class Controller(QObject):
 
     def toggle(self) -> None:
         self.stop() if self.running else self.start()
+
+    def drop_delay(self) -> float:
+        try:
+            return max(0.0, min(300.0, float((self.raw.get("ui") or {}).get("rate_drop_delay", UI_DEFAULTS["rate_drop_delay"]))))
+        except (TypeError, ValueError):
+            return float(UI_DEFAULTS["rate_drop_delay"])
+
+    def held_rate(self) -> int | None:
+        """正等着要降到的轮询率；没在等返回 None。"""
+        hold = self.applier.polling_hold if self.applier is not None else None
+        return hold[0] if hold else None
 
     polling_cap: int | None = None   # 鼠标低电量时的轮询率上限（界面设置，默认不用）
     quiet_switch = False             # 下一次切换是封顶 / 取消封顶引起的：不弹「已切换」（低电量提示自己说明）
@@ -641,25 +659,14 @@ class Controller(QObject):
                                 "battery": {"percent": 41, "charging": True, "mv": 3700}}]
                     info = {"devices": devices, "demo": True}
                 else:
-                    import pulsar_x2cl
-                    import razer_hid
-                    import rog_mouse
-                    devices, errors = [], []
-                    try:
-                        devices += [{"brand": "Pulsar", **d} for d in pulsar_x2cl.read_all_info()]
-                    except pulsar_x2cl.PulsarError as e:
-                        errors.append(str(e))
-                    try:
-                        devices += rog_mouse.read_all_omni()  # 华硕 Omni 接收器（龙鳞 ACE mini）
-                    except Exception as e:  # noqa: BLE001
-                        log.warning("读取 ROG 鼠标失败：%s", e)
-                    try:
-                        devices += razer_hid.read_all_native()  # 正式支持的雷蛇（Basilisk Mobile）
-                    except Exception as e:  # noqa: BLE001
-                        log.warning("读取雷蛇鼠标失败：%s", e)
+                    devices, failed = caps.read_mice()
+                    for name, e in failed:
+                        if "未找到" not in str(e):
+                            log.warning("读取%s鼠标失败：%s", name, e)
                     if not devices:
-                        raise RuntimeError(errors[0] if errors and "未找到" not in errors[0] else
-                                           "未找到鼠标（Pulsar、龙鳞、雷蛇 Basilisk Mobile）")
+                        real = [str(e) for _, e in failed if "未找到" not in str(e)]
+                        raise RuntimeError(real[0] if real else
+                                           "未找到鼠标（" + "、".join(b.label for b in caps.MICE) + "）")
                     info = {"devices": devices}
                 rates = [d["polling_rate"] for d in info["devices"] if d.get("polling_rate")]
                 if rates:
@@ -669,7 +676,10 @@ class Controller(QObject):
             finally:
                 self._reading = False
             info["time"] = time.strftime("%H:%M")
-            self.mouse_info.emit(info)
+            try:
+                self.mouse_info.emit(info)
+            except RuntimeError:  # 还没读完程序就退出了
+                pass
         threading.Thread(target=work, daemon=True).start()
 
     def read_headset(self, set_mode: str | None = None) -> None:
@@ -717,15 +727,15 @@ class Controller(QObject):
                 self.read_headset(set_mode=pending)
         threading.Thread(target=work, daemon=True).start()
 
-    def read_keyboard(self) -> None:
-        """后台读取八宝 60 HE 的当前板载配置、4 套配置名称、回报率（只读）。"""
-        self._read_kb("babao60he", self.keyboard_info,
-                      {"current": 3, "names": ["日常打字", "瓦", "GO", "Game"], "polling_rate": 8000})
+    def read_kb(self, card: str) -> None:
+        """后台读取一把键盘的当前板载配置、各套配置名称、回报率（只读）。"""
+        dev = next(k for k in caps.keyboards() if k.card == card)
+        self._read_kb(dev.module, lambda info: self.kb_info.emit(card, info), dev.demo)
 
-    def read_rakka(self) -> None:
-        """后台读取 Rakka 60 Atlas 的当前板载配置、6 套配置名称（只读）。"""
-        self._read_kb("rakka60atlas", self.rakka_info,
-                      {"current": 2, "names": ["打字", "瓦GO", "FPS", "普通", "默认", "默认"]})
+    def reread_profile(self, key: str) -> None:
+        """切过板载配置后把那台设备重新读一遍。"""
+        dev = caps.profile(key)
+        self.read_kb(dev.card) if dev in caps.keyboards() else self.read_gamepads()
 
     DEMO_PADS = [{"key": "demo-pad", "vid": 0x045E, "pid": 0x028E, "product": "Controller (Flydigi VADER4)",
                   "xinput": True, "brand": "飞智", "brand_key": "flydigi", "name": "八爪鱼 4", "model_en": "Vader 4",
@@ -842,13 +852,11 @@ class Controller(QObject):
                 pass
         threading.Thread(target=work, daemon=True).start()
 
-    KB_MODULES = {"keyboard_profile": "babao60he", "rakka_profile": "rakka60atlas"}
-
     def switch_kb_profile(self, key: str, n: int) -> None:
         """设备页「切到这套」：马上把键盘切到第 n 套（1 起，和场景切换发的是同一条已验证命令），再读回。
         记进 Applier.current：之后切场景时按键盘实际的配置比较。"""
-        module = self.KB_MODULES[key]
-        reader = self.read_keyboard if key == "keyboard_profile" else self.read_rakka
+        dev = caps.profile(key)
+        module = dev.module
 
         def work():
             try:
@@ -856,7 +864,7 @@ class Controller(QObject):
                     time.sleep(0.2)
                     self._demo_kb[module] = n - 1
                 else:
-                    importlib.import_module(module).set_profile(n - 1)
+                    dev.write(n)
                     log.info("手动切换 %s -> 配置 %d", module, n)
                 self._manual_req.emit(key, n)  # 回到界面线程记
             except RuntimeError:  # 切完程序已经退出
@@ -864,12 +872,12 @@ class Controller(QObject):
             except Exception as e:  # noqa: BLE001  切不了：读回来的就是实际状态
                 log.warning("手动切换 %s 失败: %s", module, e)
             try:
-                reader()
+                self.read_kb(dev.card)
             except RuntimeError:
                 pass
         threading.Thread(target=work, daemon=True, name="kb-switch").start()
 
-    def _read_kb(self, module: str, signal, demo_info: dict) -> None:
+    def _read_kb(self, module: str, emit, demo_info: dict) -> None:
         busy = "_busy_" + module
         if getattr(self, busy, False):
             return
@@ -889,7 +897,10 @@ class Controller(QObject):
             finally:
                 setattr(self, busy, False)
             info["time"] = time.strftime("%H:%M")
-            signal.emit(info)
+            try:
+                emit(info)
+            except RuntimeError:  # 还没读完程序就退出了
+                pass
         threading.Thread(target=work, daemon=True).start()
 
     def set_headset_mode(self, mode: str) -> None:
@@ -5049,7 +5060,8 @@ class HeroPanel(QFrame):
         if getattr(self, "_brand", ""):
             return self._brand
         st = getattr(self.art, "stem", "")
-        return brand_logos.brand_of(st if st in ("headset", "keyboard", "rakka", "mic") else self.art.kind)
+        kb = next((k.brand for k in caps.keyboards() if k.card == st), None)
+        return kb if kb is not None else brand_logos.brand_of(st if st in ("headset", "mic") else self.art.kind)
 
     @brand.setter
     def brand(self, value: str) -> None:
@@ -5074,19 +5086,20 @@ def image_card(owner, kind: str, parent) -> SettingCard:
     owner.reset_btn.clicked.connect(owner.reset_image)
     for b in (owner.web_btn, owner.img_btn, owner.reset_btn):
         rl.addWidget(b)
+    owner.web_btn.setVisible(bool(site))
     owner.web_btn.setToolTip(f"从官网（{site}）挑一张：颜色、角度都可以选")
     owner.web_btn.installEventFilter(ToolTipFilter(owner.web_btn))
     owner.reset_btn.setToolTip("删掉换上的图片，恢复成 Presto 自带的插画")
     owner.reset_btn.installEventFilter(ToolTipFilter(owner.reset_btn))
     return badge_card([("只存在本机", "neutral")], FIF.PHOTO, "产品图片",
-                      f"可以从官网（{site}）选一张，也可以用你自己的图片；图片只保存在本机", row, parent)
+                      (f"可以从官网（{site}）选一张，也可以用你自己的图片" if site else "可以换成你自己的图片")
+                      + "；图片只保存在本机", row, parent)
 
 
 # 官方网页驱动（浏览器里调设备的官网工具）。赛睿耳机（SteelSeries GG）和 Shure MV7+（MOTIV Mix）只有电脑软件，没有网页版。
 WEB_DRIVERS = {
     "mouse": ("https://bbb.pulsar.gg/", "Pulsar 官方网页驱动（Bibimbap）：DPI、按键、抬升高度等"),
-    "keyboard": ("https://drives-hid.wuquestudio.cn/hub/performance", "无缺官方网页驱动：键程、快速触发、各套板载配置的内容"),
-    "rakka": ("https://kb.rakka.dev/#/", "Rakka 官方网页驱动：键程、快速触发、各套板载配置的内容（需固件 0.4.0 以上）"),
+    **{k.card: k.web for k in caps.keyboards() if k.web},
 }
 
 
@@ -5113,27 +5126,25 @@ def detail_hero(owner, art: "DeviceArt", eyebrow: str, parent) -> tuple[QHBoxLay
 
 class KeyboardCard(ImageMixin, QWidget):
     """键盘详情：当前板载配置、各套配置名称、回报率。配置内容在官方网页驱动里调，这里只读 / 按场景切换。
-    八宝 60 HE 和 Rakka 60 Atlas 共用，靠参数区分。"""
+    所有键盘共用，型号差别都在 dev（caps.KeyboardProfile）里。"""
 
-    def __init__(self, ctl: Controller, parent=None, *, stem: str = "keyboard",
-                 brand: str = "无缺 WuqueStudio · 我的键盘", model: str = "八宝 BABAO60 HE",
-                 count: int = 4, signal=None, reader=None, has_rate: bool = True,
-                 profile_key: str = "keyboard_profile") -> None:
+    def __init__(self, ctl: Controller, dev: "caps.KeyboardProfile", parent=None) -> None:
         super().__init__(parent)
+        self.dev = dev
+        stem, count, has_rate = dev.card, dev.count, dev.has_rate
         self.ctl = ctl
         self.info: dict = {}
         self.key = None
         self.count = count
         self.has_rate = has_rate
-        self.profile_key = profile_key
-        self._reader = reader or ctl.read_keyboard
+        self.profile_key = dev.key
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
         self.art = DeviceArt("keyboard", self, stem, w=tk.DETAIL_ART_W, h=tk.DETAIL_ART_H)
-        hero, mid = detail_hero(self, self.art, brand, self)
+        hero, mid = detail_hero(self, self.art, dev.eyebrow or "我的键盘", self)
         outer.addLayout(hero)
-        self.model = SubtitleLabel(model, self)
+        self.model = SubtitleLabel(dev.model or dev.name, self)
         mid.addWidget(self.model)
         self.hero_badges = BadgeRow(self)
         self.hero_badges.setContentsMargins(0, 0, 0, 0)
@@ -5165,8 +5176,9 @@ class KeyboardCard(ImageMixin, QWidget):
         self.refresh_btn = PushButton(FIF.SYNC, "刷新", self)
         self.refresh_btn.clicked.connect(self.refresh)
         btns.addWidget(self.refresh_btn)
-        self.driver_btn = web_driver_button(stem, self)
-        btns.addWidget(self.driver_btn)
+        if dev.web:
+            self.driver_btn = web_driver_button(stem, self)
+            btns.addWidget(self.driver_btn)
         btns.addSpacing(8)
         self.updated = fit_caption(self)
         btns.addWidget(self.updated, 1)
@@ -5208,14 +5220,14 @@ class KeyboardCard(ImageMixin, QWidget):
         g3.addSettingCard(image_card(self, stem, g3))
         outer.addWidget(g3)
         self.reset_btn.setVisible(custom_device_image(stem) is not None)
-        (signal or ctl.keyboard_info).connect(self.on_info)
+        ctl.kb_info.connect(lambda card, info: self.on_info(info) if card == dev.card else None)
 
     HERO = [("按场景切换", "neutral", "在「场景」页给每个场景选一套；离开场景、暂停或退出 Presto 时切回启动时的那套"),
             ("配置内容在官方网页驱动里调", "neutral", "键程、快速触发等在官方网页驱动里调；Presto 只切换用哪一套")]
 
     def refresh(self) -> None:
         self.refresh_btn.setEnabled(False)
-        self._reader()
+        self.ctl.read_kb(self.dev.card)
 
     def names(self) -> list[str]:
         names = list(self.info.get("names") or [])
@@ -8341,12 +8353,10 @@ def raw_mouse_handle(hdr: bytes) -> int | None:
 
 
 class MeasureDialog(MessageBoxBase):
-    TIERS = [125, 250, 500, 1000, 2000, 4000, 8000]
-
     def __init__(self, win: "MainWindow") -> None:
         super().__init__(win)
         self.win = win
-        self.events: dict[int, list[float]] = {}
+        self.meter = rate_meter.RateMeter()
         self.names: dict[int, str] = {}
         self.samples: list[float] = []
         self.peak = 0.0
@@ -8406,7 +8416,7 @@ class MeasureDialog(MessageBoxBase):
 
     # ---- 数据输入 ----
     def on_raw(self, hdev: int) -> None:
-        self.events.setdefault(hdev, []).append(time.perf_counter())
+        self.meter.add(hdev)
 
     def eventFilter(self, obj, e) -> bool:
         from PySide6.QtCore import QEvent
@@ -8415,7 +8425,7 @@ class MeasureDialog(MessageBoxBase):
         return super().eventFilter(obj, e)
 
     def reset(self) -> None:
-        self.events.clear()
+        self.meter.clear()
         self.samples.clear()
         self.peak = 0.0
         self.big.setText("— Hz")
@@ -8424,24 +8434,7 @@ class MeasureDialog(MessageBoxBase):
 
     # ---- 计算 ----
     def update_view(self) -> None:
-        now = time.perf_counter()
-        best, best_dev = None, None
-        for dev, ts in self.events.items():
-            cut = 0
-            while cut < len(ts) and ts[cut] < now - 1.0:
-                cut += 1
-            del ts[:cut]
-            # 固定 0.5 秒窗口内的事件数 ÷ 0.5；要求整个窗口内都在持续移动（无 >80ms 的停顿），
-            # 这样消息成批处理时也不会算偏
-            win = 0.5
-            recent = [t for t in ts if t >= now - win]
-            if len(recent) < 30 or now - recent[-1] > 0.08 or recent[0] - (now - win) > 0.08:
-                continue
-            if max(b - a for a, b in zip(recent, recent[1:])) > 0.08:
-                continue
-            rate = len(recent) / win
-            if best is None or rate > best:
-                best, best_dev = rate, dev
+        best, best_dev = self.meter.rate() or (None, None)
         if best is None:
             if self.samples:
                 self.state.setText("已暂停 · 继续晃动接着测")
@@ -8451,7 +8444,7 @@ class MeasureDialog(MessageBoxBase):
         self.samples = self.samples[-40:]
         self.peak = max(self.peak, best)
         stable = sorted(self.samples)[len(self.samples) // 2]
-        tier = min(self.TIERS, key=lambda t: abs(t - stable))
+        tier = rate_meter.nearest_tier(stable)
         self.big.setText(f"{best:,.0f} Hz")
         self.stats.setText(f"稳定值 {stable:,.0f} Hz　·　峰值 {self.peak:,.0f} Hz　·　最接近档位 {rate_label(tier)}")
         if self.raw and best_dev is not None:
@@ -8561,22 +8554,23 @@ def scene_icon(procs: list[str], rate: int | None, glyph=None) -> QIcon:
     return QIcon(pm)
 
 
-def scene_tags(eff: dict, kb_names: list[str], rk_names: list[str]) -> list[str]:
-    """场景列表里的小标签：轮询率、两把键盘的配置、降噪。只放区分场景最有用的几项。"""
+def profile_name(names: dict, key: str, n) -> str:
+    """板载配置号（1 起）的名字；没读到返回空。names：场景字段 → 各套名字；手柄的名字在 PAD_NAMES。"""
+    ns = names.get(key) or (PAD_NAMES if key == "pad_profile" else [])
+    return ns[n - 1] if isinstance(n, int) and 1 <= n <= len(ns) else ""
+
+
+def scene_tags(eff: dict, names: dict[str, list[str]]) -> list[str]:
+    """场景列表里的小标签：轮询率、键盘 / 手柄的配置、降噪。只放区分场景最有用的几项。"""
     out = []
     if eff.get("polling_rate"):
         out.append(f"{eff['polling_rate']} Hz")
     if isinstance(eff.get("dpi"), int):
         out.append(f"{eff['dpi']} DPI")
-    for prefix, key, names in (("八宝", "keyboard_profile", kb_names), ("Rakka", "rakka_profile", rk_names)):
-        n = eff.get(key)
+    for d in caps.PROFILES:
+        n = eff.get(d.key)
         if isinstance(n, int):
-            name = names[n - 1] if 1 <= n <= len(names) and names[n - 1] else f"配置 {n}"
-            out.append(f"{prefix} {name}")
-    n = eff.get("pad_profile")
-    if isinstance(n, int):
-        name = PAD_NAMES[n - 1] if 1 <= n <= len(PAD_NAMES) and PAD_NAMES[n - 1] else f"配置 {n}"
-        out.append(f"手柄 {name}")
+            out.append(f"{d.short} {profile_name(names, d.key, n) or f'配置 {n}'}")
     if eff.get("noise_mode") in NOISE_NAMES:
         out.append("降噪 " + NOISE_NAMES[eff["noise_mode"]])
     if eff.get("ime_mode") in IME_NAMES:
@@ -8849,11 +8843,19 @@ class HistoryRow(QWidget):
         self.settle()
         self.desc_n = min(self.desc_n, len(keep))
         if rate_txt:
-            self._rate_txt = rate_txt
-            self.value.setText(rate_txt)
-            self.value.setTextColor(tk.rate_color(rate, dark=False), tk.rate_color(rate, dark=True))
+            self.set_rate(rate_txt, rate)
+        self._retip()
+
+    def set_rate(self, text: str, rate: int | None) -> None:
+        """轮询率后来才设上：换掉右边的字。"""
+        self._rate_txt = text
+        self.value.setText(text)
+        self.value.setTextColor(tk.rate_color(rate, dark=False), tk.rate_color(rate, dark=True))
+        self._retip()
+
+    def _retip(self) -> None:
         self.setToolTip("\n".join(t for t in (self._when, self.exe, f"切换到「{self.scene_name}」",
-                                              "、".join(i[0] for i in items), self._rate_txt, "点击打开这个场景") if t))
+                                              "、".join(i[0] for i in self.items), self._rate_txt, "点击打开这个场景") if t))
 
     def relabel(self, desc: list) -> bool:
         """配置名后来才读到：把前面由 done 描述来的标签换成带名字的（不亮底，只是补全）。"""
@@ -9034,8 +9036,7 @@ class VLine(QWidget):
 PAD_NAMES: list[str] = []  # 飞智手柄的板载配置名（手柄详情读到时更新），场景标签 / 描述用
 
 
-def _profile_text(prefix: str, n, names: list[str]) -> str:
-    name = names[n - 1] if isinstance(n, int) and 1 <= n <= len(names) else ""
+def _profile_text(prefix: str, n, name: str) -> str:
     return f"{prefix} · 配置 {n}" + (f" {name}" if name else "")
 
 
@@ -9087,7 +9088,7 @@ DPI_TIP = ("只改鼠标当前档的数值，不切档；离开场景 / 暂停 /
            "Pulsar 和龙鳞一起改，各取最接近的可设值；没插的跳过。")
 
 
-def describe_settings(st: dict, kb_names: list[str], rk_names: list[str], *,
+def describe_settings(st: dict, names: dict[str, list[str]], *,
                       with_rate: bool = True, with_pointer: bool = True) -> list[str]:
     """把场景的目标设置写成一组短句（概览「本场景改了」和切换记录共用）。"""
     out = []
@@ -9099,12 +9100,9 @@ def describe_settings(st: dict, kb_names: list[str], rk_names: list[str], *,
         out.append("按键重复")
     if st.get("block_win_key"):
         out.append("屏蔽 Win 键")
-    if "keyboard_profile" in st:
-        out.append(_profile_text("八宝", st["keyboard_profile"], kb_names))
-    if "rakka_profile" in st:
-        out.append(_profile_text("Rakka", st["rakka_profile"], rk_names))
-    if "pad_profile" in st:
-        out.append(_profile_text("手柄", st["pad_profile"], PAD_NAMES))
+    for d in caps.PROFILES:
+        if d.key in st:
+            out.append(_profile_text(d.short, st[d.key], profile_name(names, d.key, st[d.key])))
     if "noise_mode" in st:
         out.append("降噪 " + NOISE_NAMES.get(st["noise_mode"], str(st["noise_mode"])))
     if "ime_mode" in st:
@@ -10410,11 +10408,48 @@ class AdaptDialog(MessageBoxBase):
                                                   + " / ".join(map(str, d["values"]))}
                     for d in self.av.describe(self.test_driver)]
         if self.test_kind == "builtin":
-            return [{"name": "轮询率", "detail": "读当前值 → 改成另一档 → 读回 → 改回原来的"}]
+            return [{"name": "轮询率", "detail": "读当前值 → 改成另一档 → 读回 → 晃动鼠标实测 → 改回原来的"}]
         return []
 
     def _test_pending(self) -> bool:
-        return bool(self.test_kind) and self.test_kind not in self.verify_results
+        """还有要测的：没测过，或者上次没实测成 / 实测对不上（可能只是晃得慢）。"""
+        return bool(self.test_kind) and (self.test_kind not in self.verify_results or self._can_retest())
+
+    def _can_retest(self) -> bool:
+        items = (self.verify_results.get(self.test_kind) or {}).get("items") or []
+        return any(i["verdict"] in ("unmeasured", "unreal") for i in items)
+
+    _shaking = False   # 正等着用户晃鼠标
+    _raw_win = None    # 正在收 Raw Input 的主窗口
+    _closed = False
+    _tries = 0         # 测过几次：第二次还没实测成就放行，让用户把报告发出来
+
+    @property
+    def _gave_up(self) -> bool:
+        return self._tries >= 2 and self.test_kind in self.verify_results
+
+    def _start_measure(self):
+        """轮询率的实测函数（在测试线程里调）；不是鼠标返回 None。真实设备要先开始收 Raw Input。"""
+        if self.group.get("category") != "mouse":
+            return None
+        if self.demo:
+            return lambda v: v * 0.985
+        if not IS_WIN:
+            return None
+        self.meter = rate_meter.RateMeter()
+        tag = f"VID_{self.group['vid']:04X}&PID_{self.group['pid']:04X}"
+        mine: dict[int, bool] = {}
+
+        def only(hdev: int) -> bool:   # 只数正在测的这只，晃别的鼠标不算
+            if hdev not in mine:
+                mine[hdev] = tag in raw_device_name(hdev).upper()
+            return mine[hdev]
+        main = self.parent().window() if self.parent() is not None else None
+        if not hasattr(main, "start_raw_input"):
+            return None
+        self._raw_win = main
+        main.start_raw_input(self.meter.add)
+        return lambda v: self.meter.measure(only, target=v, stop=lambda: self._closed)
 
     def _show_tests(self, running: int | None = None) -> None:
         while self.test_box.count():
@@ -10442,18 +10477,22 @@ class AdaptDialog(MessageBoxBase):
             det.setWordWrap(True)
             col.addWidget(det)
             if r is not None:
-                tests = "，".join(f"{t['value']} → 读回 {t['got']}" for t in r["tests"])
+                tests = "，".join(f"{t['value']} → 读回 {t['got']}"
+                                 + (f"、实测 {t['measured']}" if t.get("measured") else "") for t in r["tests"])
                 bits = [f"原来 {r['original']}" if r["original"] is not None else "",
-                        tests, {True: "已改回", False: "没能改回"}.get(r["restored"], ""), r.get("error", "")]
+                        tests, {True: "已改回", False: "没能改回"}.get(r["restored"], ""),
+                        "" if r["verdict"] == "unreal" else r.get("error", "")]
                 got = caption("  ·  ".join(b for b in bits if b), row)
                 got.setWordWrap(True)
                 col.addWidget(got)
             rl.addLayout(col, 1)
             if r is not None:
-                st = {"pass": ("读回一致", "ok"), "mismatch": ("读回对不上", "bad"), "error": ("出错", "bad"),
+                real = any(t.get("measured") for t in r["tests"])
+                st = {"pass": ("实测一致" if real else "读回一致", "ok"), "unreal": ("实测对不上", "bad"),
+                      "unmeasured": ("没实测", "warn"), "mismatch": ("读回对不上", "bad"), "error": ("出错", "bad"),
                       "skipped": ("没测", "neutral")}[r["verdict"]]
             elif running is not None:
-                st = ("正在测", "accent") if i == running else ("等待", "neutral")
+                st = (("请晃动鼠标", "warn") if self._shaking else ("正在测", "accent")) if i == running else ("等待", "neutral")
             else:
                 st = None
             if st:
@@ -10463,6 +10502,7 @@ class AdaptDialog(MessageBoxBase):
         if res:
             self.test_summary.set([(f"通过 {res['pass']} 项", "ok") if res["pass"] else None,
                                    (f"失败 {res['fail']} 项", "bad") if res["fail"] else None,
+                                   ("没实测", "warn", "要在测的时候快速晃动这只鼠标 · 点「重新测」") if res.get("unmeasured") else None,
                                    ("已改回原样", "ok") if res["restored"] else ("有项没改回", "bad",
                                                                               "去官方软件里把它改回来")])
         else:
@@ -10491,7 +10531,7 @@ class AdaptDialog(MessageBoxBase):
             self.drv_drop.title.setText(f"不能用：{e}")
             self.drv_drop.sub.setText("请联系开发者重新发一份")
             return False
-        self.test_driver, self.test_kind = drv, "file"
+        self.test_driver, self.test_kind, self._tries = drv, "file", 0
         self.verify_results.pop("file", None)
         self.drv_drop.title.setText(f"已载入：{drv.get('name') or '测试文件'}（{len(drv['_items'])} 项）")
         self.drv_drop.sub.setText(f"开发者签名 {drv['signer']}" if drv.get("signer") else "演示：示例文件没有签名")
@@ -10507,8 +10547,10 @@ class AdaptDialog(MessageBoxBase):
         drv = self.test_driver
         for b in (self.back_btn, self.cancelButton, self.drv_drop.pick):
             b.setEnabled(False)
+        self._shaking = False
         self._show_tests(running=0)
         self.test_status.setText("正在测…")
+        measure = self._start_measure()
         av = self.av
         names = [p["name"] for p in self._test_plan()]
         t0 = time.time()
@@ -10523,13 +10565,14 @@ class AdaptDialog(MessageBoxBase):
             try:
                 if kind == "file":
                     link = av.SimLink(drv) if demo else None
-                    res = av.run_file(drv, g, link=link, progress=progress)
+                    res = av.run_file(drv, g, link=link, progress=progress, measure=measure)
                 else:
                     sim = None
                     if demo:
                         rate, rates = av._polling_of(g.get("details") or {})
                         sim = av.SimPolling(self.builtin, rate or 1000, rates or (125, 250, 500, 1000))
-                    res = av.run_builtin(g, drv=sim, progress=progress, settle=0.05 if demo else 0.3)
+                    res = av.run_builtin(g, drv=sim, progress=progress, settle=0.05 if demo else 0.3,
+                                         measure=measure)
                 if demo:
                     time.sleep(0.6)  # 演示：让「正在测」看得见
                 if isinstance(res, dict):
@@ -10543,15 +10586,23 @@ class AdaptDialog(MessageBoxBase):
         self._test_names = names
         threading.Thread(target=work, daemon=True).start()
 
+    def _stop_measure(self) -> None:
+        if self._raw_win is not None:
+            self._raw_win.stop_raw_input()
+            self._raw_win = None
+
     def _on_progress(self, msg: str) -> None:
         self.test_status.setText(msg)
         names = getattr(self, "_test_names", [])
         i = next((k for k, n in enumerate(names) if msg.startswith(n + "：")), None)
         if i is not None:
+            self._shaking = "晃动鼠标" in msg
             self._show_tests(running=i)
 
     def _on_tested(self, res) -> None:
-        self.testing = False
+        self.testing = self._shaking = False
+        self._tries += 1
+        self._stop_measure()
         for b in (self.back_btn, self.cancelButton, self.drv_drop.pick):
             b.setEnabled(True)
         if isinstance(res, Exception):
@@ -10564,7 +10615,10 @@ class AdaptDialog(MessageBoxBase):
         self._save()
         log.info("参与适配：%s 测试完 通过 %d 失败 %d 改回 %s", res["driver"], res["pass"], res["fail"], res["restored"])
         secs = f" · 用时 {res['seconds']:g} 秒" if res.get("seconds") else ""
-        self.test_status.setText(("测完了 · 都改回了" + secs) if res["restored"] else "有项没改回 · 请在官方软件里改回")
+        kinds = {i["verdict"] for i in res["items"]}
+        done = ("没测到晃动 · 再测一次，看到「请晃动鼠标」时快速画圈" if "unmeasured" in kinds else
+                "实测和设的不一样 · 晃得慢也会偏低，可以再测一次" if "unreal" in kinds else "测完了 · 都改回了" + secs)
+        self.test_status.setText(done if res["restored"] else "有项没改回 · 请在官方软件里改回")
         self._show_tests()
 
     # ---- 发送 ----
@@ -10693,8 +10747,8 @@ class AdaptDialog(MessageBoxBase):
             y.setText("下一步：发送" if done else "先跳过，去发送")
             y.setEnabled(True)
         elif self.page == "test":
-            if self._test_pending():
-                y.setText("开始测试")
+            if self._test_pending() and not self._gave_up:
+                y.setText("重新测" if self.test_kind in self.verify_results else "开始测试")
                 y.setEnabled(not self.testing)
             else:
                 y.setText("下一步：发送")
@@ -10708,7 +10762,7 @@ class AdaptDialog(MessageBoxBase):
         elif self.page == "rec":
             self.show_page("send")
         elif self.page == "test":
-            if self._test_pending():
+            if self._test_pending() and not self._gave_up:
                 self.start_test()
             else:
                 self.show_page("send")
@@ -10960,6 +11014,8 @@ class AdaptDialog(MessageBoxBase):
         self.save_timer.stop()
         self._flush_save()
         self._stop_server()
+        self._closed = True       # 正等着晃鼠标：不等了，测试线程接着把设备改回原样
+        self._stop_measure()
         super().done(code)
 
 
@@ -12052,12 +12108,10 @@ class DevicesPage(QWidget):
         self._mouse_card(None)  # 读到设备前先放一张
         self.headset_card = HeadsetCard(ctl)
         self._add_detail("headset", self.headset_card, "Arctis Nova Pro")
-        self.keyboard_card = KeyboardCard(ctl)
-        self._add_detail("keyboard", self.keyboard_card, "八宝 60 HE")
-        self.rakka_card = KeyboardCard(ctl, stem="rakka", brand="Rakka · 我的键盘", model="Rakka 60 Atlas",
-                                       count=6, signal=ctl.rakka_info, reader=ctl.read_rakka, has_rate=False,
-                                       profile_key="rakka_profile")
-        self._add_detail("rakka", self.rakka_card, "Rakka 60 Atlas")
+        self.kb_cards: dict[str, KeyboardCard] = {}   # caps 的 card → 键盘详情卡
+        for dev in caps.keyboards():
+            self.kb_cards[dev.card] = KeyboardCard(ctl, dev)
+            self._add_detail(dev.card, self.kb_cards[dev.card], dev.name)
         self.mic_card = MicCard(ctl)
         self._add_detail("mic", self.mic_card, "Shure MV7+")
         self.gamepad_card = GamepadCard(ctl)
@@ -12065,11 +12119,10 @@ class DevicesPage(QWidget):
         self.other_card = OtherDevicesCard(ctl)
         self._add_detail("others", self.other_card, "其他外设")
         ctl.other_devices.connect(lambda _: self.changed.emit())
-        ctl.rakka_info.connect(lambda _: self.changed.emit())
         ctl.gamepad_info.connect(lambda _: self.changed.emit())
         ctl.mouse_info.connect(self.on_mouse_info)
         ctl.headset_info.connect(lambda _: self.changed.emit())
-        ctl.keyboard_info.connect(lambda _: self.changed.emit())
+        ctl.kb_info.connect(lambda *_: self.changed.emit())
         self.changed.connect(self._refresh_tiles)
 
     # ---- 详情页 ----
@@ -12320,48 +12373,7 @@ class DevicesPage(QWidget):
                     if h_on else hs,
                     "chip": f"{pct}%" if pct is not None else hs, "off": not h_on})
         # GG Sonar 是软件不是设备：不放进设备列表，状态显示在概览状态卡的徽章里
-        k = self.keyboard_card.info
-        if not k:
-            ks = "正在读取…"
-        elif "error" in k:
-            ks = "未连接"
-        else:
-            cur = k.get("current")
-            names = self.keyboard_card.names()
-            ks = f"配置 {cur + 1} · {names[cur] or '未命名'}" if isinstance(cur, int) else "已连接"
-        rate = k.get("polling_rate") if k and "error" not in k else None
-        kconn = "有线" + (f" · {rate} Hz" if rate else "")
-        ok_k = bool(k) and "error" not in k
-        kcur = k.get("current") if ok_k else None
-        knames = self.keyboard_card.names()
-        out.append({"key": "keyboard", "kind": "keyboard", "stem": "keyboard", "name": "八宝 60 HE", "brand": "wuque",
-                    "status": kconn if ok_k else ks, "extra": ks if ok_k else "", "show_batt": False,
-                    "short": "八宝 60 HE", "pre": "配置 " if isinstance(kcur, int) else "",
-                    "big": str(kcur + 1) if isinstance(kcur, int) else "—",
-                    "steps": (kcur, 4) if isinstance(kcur, int) else None,
-                    "sub": " · ".join(t for t in ((knames[kcur] if isinstance(kcur, int) else ""), kconn) if t)
-                    if ok_k else ks,
-                    "chip": f"配置 {kcur + 1}" if isinstance(kcur, int) else ks, "off": not ok_k})
-        r = self.rakka_card.info
-        if not r:
-            rs = "正在读取…"
-        elif "error" in r:
-            rs = "未连接"
-        else:
-            cur = r.get("current")
-            names = self.rakka_card.names()
-            rs = f"配置 {cur + 1} · {names[cur] or '未命名'}" if isinstance(cur, int) else "已连接"
-        ok_r = bool(r) and "error" not in r
-        rcur = r.get("current") if ok_r else None
-        rnames = self.rakka_card.names()
-        out.append({"key": "rakka", "kind": "keyboard", "stem": "rakka", "name": "Rakka 60 Atlas", "brand": "rakka",
-                    "status": "有线" if ok_r else rs, "extra": rs if ok_r else "", "show_batt": False,
-                    "short": "Rakka", "pre": "配置 " if isinstance(rcur, int) else "",
-                    "big": str(rcur + 1) if isinstance(rcur, int) else "—",
-                    "steps": (rcur, 6) if isinstance(rcur, int) else None,
-                    "sub": " · ".join(t for t in ((rnames[rcur] if isinstance(rcur, int) else ""), "有线") if t)
-                    if ok_r else (rs + " · 插上后自动补上" if rs == "未连接" else rs),
-                    "chip": f"配置 {rcur + 1}" if isinstance(rcur, int) else rs, "off": not ok_r})
+        out += [self._kb_spec(c) for c in self.kb_cards.values()]
         mic = self.mic_card.state()
         if mic is not None:  # 插着 Shure MV7+ 才显示
             gain = mic["gain"] / 100 if isinstance(mic.get("gain"), (int, float)) else None
@@ -12404,6 +12416,26 @@ class DevicesPage(QWidget):
             out.append({"key": "others", "kind": "other", "stem": "", "name": "其他外设",
                         "status": os_, "show_batt": False, "short": "其他外设", "chip": os_})
         return out
+
+    @staticmethod
+    def _kb_spec(card: KeyboardCard) -> dict:
+        """一把键盘的瓦片。"""
+        dev, k, names = card.dev, card.info, card.names()
+        ok = bool(k) and "error" not in k
+        cur = k.get("current") if ok else None
+        cur = cur if isinstance(cur, int) else None
+        text = ("正在读取…" if not k else "未连接" if not ok else
+                f"配置 {cur + 1} · {names[cur] or '未命名'}" if cur is not None else "已连接")
+        rate = k.get("polling_rate") if ok else None
+        conn = "有线" + (f" · {rate} Hz" if rate else "")
+        off = text + (f" · {dev.absent_hint}" if text == "未连接" and dev.absent_hint else "")
+        return {"key": dev.card, "kind": "keyboard", "stem": dev.card, "name": dev.name, "brand": dev.brand,
+                "status": conn if ok else text, "extra": text if ok else "", "show_batt": False,
+                "short": dev.tile_short or dev.name, "pre": "配置 " if cur is not None else "",
+                "big": str(cur + 1) if cur is not None else "—",
+                "steps": (cur, dev.count) if cur is not None else None,
+                "sub": " · ".join(t for t in ((names[cur] if cur is not None else ""), conn) if t) if ok else off,
+                "chip": f"配置 {cur + 1}" if cur is not None else text, "off": not ok}
 
     def _shown(self, key: str) -> bool:
         win = self.window()
@@ -13166,6 +13198,7 @@ class HomePage(Page):
         ctl.running_changed.connect(self.on_running)
         ctl.switched.connect(self.on_switch)
         ctl.retried.connect(self.on_retry)
+        ctl.rate_dropped.connect(self.on_rate_dropped)
         ctl.manual_changed.connect(self._refresh_chips)
         devices.changed.connect(self._refresh_devices)
         self.today.open_battery.connect(lambda: getattr(self.window(), "open_battery", lambda: None)())
@@ -13211,8 +13244,9 @@ class HomePage(Page):
         super().showEvent(e)
         self._refresh_today()
 
-    def _names(self) -> tuple[list[str], list[str]]:
-        return self.devices.keyboard_card.names(), self.devices.rakka_card.names()
+    def _names(self) -> dict[str, list[str]]:
+        """场景字段 → 各套板载配置的名字。"""
+        return {c.profile_key: c.names() for c in self.devices.kb_cards.values()}
 
     MANUAL_TIP = "手动改的 · 切场景时按场景设置"
 
@@ -13232,14 +13266,14 @@ class HomePage(Page):
         game = (h.get("sonar") or {}).get("game") if h else None
         if game:  # Sonar 是软件：不占设备位，当前游戏通道配置单独一格
             items.append(("Sonar 游戏通道", game, game))  # 放不下时标签自己省略
-        for card, label in ((dev.keyboard_card, "八宝 60 HE"), (dev.rakka_card, "Rakka 60 Atlas")):
+        for card in dev.kb_cards.values():
             k = card.info or {}
             cur = k.get("current") if k and "error" not in k else None
             if isinstance(cur, int):
                 nm = card.names()[cur]
                 val, tip = self._manual(card.profile_key, f"配置 {cur + 1}" + (f" · {nm}" if nm else ""))
                 if tip:
-                    items.append((label, val, tip))
+                    items.append((card.dev.name, val, tip))
         pad = dev.gamepad_card.pad()
         if pad and pad.get("online") is not False:
             n, nm = pad_profile(pad)
@@ -13255,7 +13289,7 @@ class HomePage(Page):
 
     def _refresh_chips(self) -> None:
         sc = self._scene if self.ctl.running else None
-        chips = describe_settings(sc.settings, *self._names(), with_pointer=False) if sc else []
+        chips = describe_settings(sc.settings, self._names(), with_pointer=False) if sc else []
         self.status.set_chips(chips)
         self.status.set_now(self.now_items())
         self._refresh_today()
@@ -13279,8 +13313,8 @@ class HomePage(Page):
         self.devices.on_mouse_info(info)
 
     TILE_OF = {"polling_rate": "mouse:", "dpi": "mouse:", "mouse_speed": None, "enhance_pointer_precision": None,
-               "noise_mode": "headset", "sonar_configs": None, "keyboard_profile": "keyboard",
-               "rakka_profile": "rakka", "pad_profile": "gamepad", **{k: "mic" for k in core.MIC_KEYS}}
+               "noise_mode": "headset", "sonar_configs": None,
+               **{d.key: "gamepad" if d.category == "gamepad" else d.card for d in caps.PROFILES}, **{k: "mic" for k in core.MIC_KEYS}}
 
     def _tile_marks(self) -> dict[str, tuple]:
         """设备瓦片上的徽章：本场景这台设备 已切换 / 本场景（已经是目标值）/ 已跳过 / 失败。"""
@@ -13303,17 +13337,17 @@ class HomePage(Page):
                 marks[t] = ("已跳过", "warn", x["reason"])
         return marks
 
-    NAMED_KEYS = ("keyboard_profile", "rakka_profile", "pad_profile")  # 切换记录里带配置名的项
+    NAMED_KEYS = caps.profile_keys()  # 切换记录里带配置名的项
 
     def _relabel_history(self) -> None:
         """切换时键盘 / 手柄的配置名还没读到（只显示「配置 2」）：读到后把最近切换里那几行补上名字。"""
-        sig = (tuple(self._names()[0]), tuple(self._names()[1]), tuple(PAD_NAMES))
+        sig = (*(tuple(v) for v in self._names().values()), tuple(PAD_NAMES))
         if sig == getattr(self, "_history_names", None):
             return
         self._history_names = sig
         for row in self.history.rows:
             if row.done and any(k in self.NAMED_KEYS for k in row.done):
-                desc = describe_settings(row.done, *self._names(), with_rate=False, with_pointer=False)
+                desc = describe_settings(row.done, self._names(), with_rate=False, with_pointer=False)
                 if len(desc) == row.desc_n:  # 只换名字：标签个数对得上才换（防止把别的项挤掉）
                     row.relabel(desc)
 
@@ -13378,11 +13412,14 @@ class HomePage(Page):
                 items.append((f"已应用 {ok} 项", "ok"))
             if skipped:
                 items.append((f"跳过 {len(skipped)} 项", "warn",
-                              "\n".join(f"{''.join(describe_settings({x['key']: x['new']}, *self._names())) or x['key']}"
+                              "\n".join(f"{''.join(describe_settings({x['key']: x['new']}, self._names())) or x['key']}"
                                          f"：{x['reason']}" for x in skipped)))
             if bad:
                 items.append((f"失败 {len(bad)} 项", "bad", "\n".join(r["error"] or r["key"] for r in bad)))
-            if not ok and not skipped and not bad:
+            held = self.ctl.held_rate()
+            if held:
+                items.append((f"稍后降到 {held} Hz", "neutral", "切回高轮询率的场景就不降 · 等多久在设置「离开游戏后降轮询率」里改"))
+            elif not ok and not skipped and not bad:
                 items.append(("无需改动", "neutral", "设备已经是这个场景要的状态"))
         h = self.devices.headset_card.info or {}
         son = h.get("sonar")
@@ -13457,16 +13494,19 @@ class HomePage(Page):
             st.rate.setText("设置失败")
             st.rate.setTextColor(ERR, ERR)
         self._update_state()
-        if not results:
+        note = ap.hold_note if ap is not None else ""  # 轮询率稍后再降 / 没降就切回来了：没写设备，也算一次切换
+        if not results and not note:
             return
         rate = (f"{poll['old']} → {poll['new']} Hz" if poll and poll["old"] else
                 f"{poll['new']} Hz" if poll else "—") if not poll or poll["ok"] else "设置失败"
         done = {r["key"]: r["new"] for r in results if r["ok"]}
-        changes: list = describe_settings(done, *self._names(), with_rate=False, with_pointer=False)
+        changes: list = describe_settings(done, self._names(), with_rate=False, with_pointer=False)
         desc_n = len(changes)
         failed = [r for r in results if not r["ok"] and r["key"] != "polling_rate"]
         if failed:
             changes.append((f"{len(failed)} 项失败", "bad", "\n".join(r.get("error") or r["key"] for r in failed)))
+        if not poll and note:
+            rate = f"稍后 {self.ctl.held_rate() or scene.settings.get('polling_rate')} Hz" if note == "held" else f"{now} Hz"
         self.history.add(time.strftime("%H:%M:%S"), scene.name,
                          exe or ("手动固定" if self.ctl.pinned_name else "启动"), rate,
                          scene.settings.get("polling_rate"), bool(poll and not poll["ok"]), changes,
@@ -13475,11 +13515,25 @@ class HomePage(Page):
         if any(k in self.NAMED_KEYS for k in done):  # 配置名可能还没读到：先记下，读到后 relabel
             self._history_names = None
 
+    def on_rate_dropped(self, _old: int, new: int) -> None:
+        """等够时间后降了轮询率：概览的读数、鼠标卡片、最近切换第一行跟着变。"""
+        st = self.status
+        self._state_badges()
+        st.rate.setText(f"{new} Hz")
+        st.rate.setTextColor(tk.color("text", dark=False), tk.color("text", dark=True))
+        st.ladder.set_rate(new)
+        st.set_rate_mark(new)
+        for c in self.mouse_cards.values():
+            c.v_rate.setText(f"{new} Hz")
+        sc, rows = getattr(self, "_scene", None), self.history.rows
+        if sc is not None and rows and rows[0].scene_name == sc.name:
+            rows[0].set_rate(f"{new} Hz", new)
+
     def fixed_items(self, results: list) -> list[tuple]:
         """补上了的项 → 「已补上 · 耳机 主动降噪」标签（轮询率单独显示在右边，不重复）。"""
         done = {r["key"]: r["new"] for r in results if r["ok"] and r["key"] != "polling_rate"}
         out = []
-        for c in describe_settings(done, *self._names(), with_rate=False, with_pointer=False):
+        for c in describe_settings(done, self._names(), with_rate=False, with_pointer=False):
             text, tip = (c[0], c[2] if len(c) > 2 else "") if isinstance(c, tuple) else (c, "")
             out.append((f"已补上 · {text}", "ok", tip or "切换时没设上（设备没开 / 软件没运行 / 写入失败），稍后自动补上了"))
         return out
@@ -15091,8 +15145,9 @@ class SceneStrips(QWidget):
     remove = Signal(int)
     W, GAP = 76, 6
     START = 8
-    MINI = (("noise_mode", FIF.HEADPHONE), ("pad_profile", FIF.GAME), ("keyboard_profile", FIF.TILES),
-            ("rakka_profile", FIF.TILES), ("ime_mode", FIF.LANGUAGE))
+    MINI = ((caps.NOISE_KEY, FIF.HEADPHONE),
+            *((d.key, FIF.GAME) for d in caps.PROFILES if d.category == "gamepad"),
+            *((d.key, FIF.TILES) for d in caps.keyboards()), ("ime_mode", FIF.LANGUAGE))
 
     def __init__(self, source: ListWidget, role: int, parent=None) -> None:
         super().__init__(parent)
@@ -16079,40 +16134,16 @@ class ScenesPage(QWidget):
         self.c_prec = setting_card(FIF.ALIGNMENT, "提高指针精确度", None, self.prec, ed)
         self.c_prec.setToolTip("即鼠标加速；FPS 一般建议关闭")
         self.b_prec = card_badges(self.c_prec)
+        # 板载配置：每台设备一张卡（caps.PROFILES）。row：dev 设备 / box 下拉框 / card 设置卡 / badges 徽章 / names 各套名字 / state 连接状态
+        self.prof: dict[str, SimpleNamespace] = {}
         self.h_kb = header("键盘", "没插的键盘自动跳过")
-        self.kb_prof = ComboBox(ed)
-        self.kb_prof.setFixedWidth(200)
-        self._kb_names = ["", "", "", ""]
-        self._fill_kb_names()
-        self.kb_prof.currentIndexChanged.connect(
-            lambda i: self._edit("keyboard_profile", [None, 1, 2, 3, 4][i] if 0 <= i <= 4 else None))
-        self.c_kb = setting_card(FIF.TILES, "八宝 60 HE", None, self.kb_prof, ed)
-        self.b_kb = card_badges(self.c_kb)
-        self._kb_dev: list = [("正在读取…", "neutral")]
-        el.addWidget(self.c_kb)
-        app.ctl.keyboard_info.connect(self._on_keyboard_info)
-        self.rk_prof = ComboBox(ed)
-        self.rk_prof.setFixedWidth(200)
-        self._rk_names = [""] * 6
-        self._fill_rk_names()
-        self.rk_prof.currentIndexChanged.connect(
-            lambda i: self._edit("rakka_profile", i if 1 <= i <= 6 else None))
-        self.c_rk = setting_card(FIF.TILES, "Rakka 60 Atlas", None, self.rk_prof, ed)
-        self.b_rk = card_badges(self.c_rk)
-        self._rk_dev: list = [("正在读取…", "neutral")]
-        el.addWidget(self.c_rk)
-        app.ctl.rakka_info.connect(self._on_rakka_info)
+        for d in caps.keyboards():
+            self._add_profile_row(d, FIF.TILES, d.name, d.count, ed, el)
         self.h_pad = header("手柄", "没开的手柄自动跳过 · 飞智空间站窗口开着时不切")
-        self.pad_prof = ComboBox(ed)
-        self.pad_prof.setFixedWidth(200)
-        self._pad_names = [""] * 4
-        self._fill_pad_names()
-        self.pad_prof.currentIndexChanged.connect(
-            lambda i: self._edit("pad_profile", i if 1 <= i <= len(self._pad_names) else None))
-        self.c_pad = setting_card(FIF.GAME, "飞智手柄 · 板载配置", None, self.pad_prof, ed)
-        self.b_pad = card_badges(self.c_pad)
-        self._pad_dev: list = [("正在读取…", "neutral")]
-        el.addWidget(self.c_pad)
+        for d in caps.PROFILES:
+            if d.category == "gamepad":
+                self._add_profile_row(d, FIF.GAME, f"{d.name} · 板载配置", 4, ed, el)
+        app.ctl.kb_info.connect(self._on_kb_info)
         app.ctl.gamepad_info.connect(self._on_pad_info)
         self.h_ime = header("输入法", "切到窗口时切一次，之后手动换的不抢回")
         self.ime = ComboBox(ed)
@@ -16222,6 +16253,30 @@ class ScenesPage(QWidget):
         if hasattr(self, "_wall_timer"):
             self._wall_timer.start()
 
+    def _add_profile_row(self, dev, icon, title: str, count: int, parent, lay) -> None:
+        box = ComboBox(parent)
+        box.setFixedWidth(200)
+        row = SimpleNamespace(dev=dev, box=box, names=[""] * count, state=[("正在读取…", "neutral")])
+        self.prof[dev.key] = row
+        self._fill_profile(row)
+        box.currentIndexChanged.connect(
+            lambda i, row=row: self._edit(row.dev.key, i if 1 <= i <= len(row.names) else None))
+        row.card = setting_card(icon, title, None, box, parent)
+        row.badges = card_badges(row.card)
+        lay.addWidget(row.card)
+
+    def _prof_names(self) -> dict[str, list[str]]:
+        return {k: r.names for k, r in self.prof.items()}
+
+    def _set_profile_names(self, row, names: list[str]) -> None:
+        """设备里的配置名读到了 / 变了。"""
+        if names == row.names:
+            return
+        row.names = names
+        self._fill_profile(row)
+        self._restyle_icons()
+        self._update_badges()
+
     def _fill_wall(self) -> None:
         if not hasattr(self, "sel") or not self.list.count() or self.sel >= self.list.count():
             return
@@ -16267,10 +16322,13 @@ class ScenesPage(QWidget):
         if shown("headset"):
             cell("headset", "noise_mode", "Arctis", "耳机降噪", ("headset", "headset"), fmt=lambda v: NOISE_NAMES.get(v, str(v)),
                  options=[(t, k) for k, t in NOISE_NAMES.items()])
-        if shown("flydigi"):
-            cell("pad", "pad_profile", dev["gamepad"]["short"] if "gamepad" in dev else "手柄", "手柄板载配置", ("gamepad", "gamepad"),
-                 fmt=lambda v: self._named(self._pad_names, v),
-                 options=[(self._named(self._pad_names, n + 1), n + 1) for n in range(len(self._pad_names))])
+        def profile_cell(r, label, title, art) -> None:
+            cell(r.dev.card, r.dev.key, label, title, art, fmt=lambda v: self._named(r.names, v),
+                 options=[(self._named(r.names, n), n) for n in range(1, len(r.names) + 1)])
+
+        for r in self.prof.values():
+            if r.dev.category == "gamepad" and shown(r.dev.card):
+                profile_cell(r, dev["gamepad"]["short"] if "gamepad" in dev else "手柄", "手柄板载配置", ("gamepad", "gamepad"))
         mic_own = [k for k in core.MIC_KEYS if k in s]
         if "mic" in dev or mic_own:
             bits = mic_setting_bits(s) if mic_own else mic_setting_bits(d)
@@ -16278,12 +16336,9 @@ class ScenesPage(QWidget):
             out.append({"key": "mic", "field": "", "label": "MV7+", "title": "麦克风：" + ("、".join(bits) if bits else "不修改"),
                         "art": ("mic", "mic"), "glyph": None, "own": bool(mic_own), "inherits": not base, "value": text, "options": [], "current": None,
                         "more": "逐项设置", "follow": "" if base else "改成跟随全局", "idle": "" if base else "正在跟随全局"})
-        if shown("keyboard"):
-            cell("kb", "keyboard_profile", "八宝 60 HE", "八宝 60 HE 板载配置", ("keyboard", "keyboard"),
-                 fmt=lambda v: self._named(self._kb_names, v), options=[(self._named(self._kb_names, n), n) for n in range(1, 5)])
-        if shown("rakka"):
-            cell("rk", "rakka_profile", "Rakka 60", "Rakka 60 Atlas 板载配置", ("keyboard", "rakka"),
-                 fmt=lambda v: self._named(self._rk_names, v), options=[(self._named(self._rk_names, n), n) for n in range(1, 7)])
+        for r in self.prof.values():
+            if r.dev.category == "keyboard" and shown(r.dev.card):
+                profile_cell(r, r.dev.panel_short or r.dev.name, f"{r.dev.name} 板载配置", ("keyboard", r.dev.card))
         ime = s.get("ime_mode", d.get("ime_mode"))
         cell("ime", "ime_mode", "输入法", "切到这个场景的程序时，输入法换成", glyph={"zh": "中", "en": "英", "us": "A"}.get(ime, FIF.LANGUAGE),
              fmt=lambda v: IME_NAMES.get(v, str(v)), options=[(t, k) for k, t in IME_NAMES.items()])
@@ -16343,7 +16398,7 @@ class ScenesPage(QWidget):
 
     def _mini_fields(self) -> list[str]:
         shown = getattr(self.app, "device_shown", lambda _k: True)
-        need = {"noise_mode": "headset", "pad_profile": "flydigi", "keyboard_profile": "keyboard", "rakka_profile": "rakka"}
+        need = {caps.NOISE_KEY: "headset", **{d.key: d.card for d in caps.PROFILES}}
         return [k for k, _i in SceneStrips.MINI if k not in need or shown(need[k])]
 
     def _mini_text(self, key: str, v) -> str:
@@ -16351,8 +16406,7 @@ class ScenesPage(QWidget):
             return {"anc": "降噪"}.get(v, NOISE_NAMES.get(v, str(v)))
         if key == "ime_mode":
             return {"us": "美式"}.get(v, IME_NAMES.get(v, str(v)))
-        names = {"pad_profile": self._pad_names, "keyboard_profile": self._kb_names, "rakka_profile": self._rk_names}[key]
-        return self._named(names, v).replace("配置 ", "")
+        return self._named(self.prof[key].names, v).replace("配置 ", "")
 
     def _strip_menu(self, row: int, at: QPoint) -> None:
         menu = TrayMenu("", self)
@@ -16455,7 +16509,7 @@ class ScenesPage(QWidget):
         procs = "都不匹配时使用" if i == 0 else (("没配上场景的游戏" if s.get("enabled", True) else "已关闭") if auto
                                           else proc_summary(s.get("processes", []), s.get("title_regex", "")))
         disabled = bool(i and not auto and s.get("disabled"))
-        tags = scene_tags(eff, self._kb_names, self._rk_names)
+        tags = scene_tags(eff, self._prof_names())
         it.setText("")
         active = self.active_name is not None and name == self.active_name
         it.setData(Qt.AccessibleTextRole, f"{name}{'，正在用' if active else '，已停用' if disabled else ''}，{procs}，"
@@ -16535,15 +16589,13 @@ class ScenesPage(QWidget):
         self.noise.setCurrentIndex([None, "off", "transparency", "anc"].index(nm) if nm in NOISE_NAMES else 0)
         im = s.get("ime_mode")
         self.ime.setCurrentIndex([None, "zh", "en", "us"].index(im) if im in IME_NAMES else 0)
-        kp = s.get("keyboard_profile")
-        self.kb_prof.setCurrentIndex(kp if kp in (1, 2, 3, 4) else 0)
-        rp = s.get("rakka_profile")
-        self.rk_prof.setCurrentIndex(rp if rp in range(1, 7) else 0)
-        pp = s.get("pad_profile")
-        if isinstance(pp, int) and pp > len(self._pad_names):  # 场景里设的号比读到的配置多：先补上占位，别把设置藏起来
-            self._pad_names += [""] * (pp - len(self._pad_names))
-            self._fill_pad_names()
-        self.pad_prof.setCurrentIndex(pp if isinstance(pp, int) and 1 <= pp <= len(self._pad_names) else 0)
+        for r in self.prof.values():
+            n = s.get(r.dev.key)
+            n = n if isinstance(n, int) and 1 <= n <= r.dev.count else 0
+            if n > len(r.names):  # 场景里设的号比读到的配置多：先补上占位，别把设置藏起来
+                r.names += [""] * (n - len(r.names))
+                self._fill_profile(r)
+            r.box.setCurrentIndex(n)
         self.micc.set_inherit_label("不修改" if i == 0 else "跟随全局")
         self.micc.load(s, eff)
         self.mic_h.setText(head_text("麦克风 · 全局设置", "所有场景都用，可按场景覆盖")
@@ -16568,13 +16620,10 @@ class ScenesPage(QWidget):
         """只给这台电脑上有的设备留设置卡（`MainWindow.device_shown`）；轮询率只列见过的鼠标能设到的档。
         场景里已经设了的值照常显示，免得设置被藏起来。"""
         shown = getattr(self.app, "device_shown", lambda _k: True)
-        kb, rk = shown("keyboard"), shown("rakka")
-        self.c_kb.setVisible(kb)
-        self.c_rk.setVisible(rk)
-        self.h_kb.setVisible(kb or rk)
-        pad = shown("flydigi")
-        self.c_pad.setVisible(pad)
-        self.h_pad.setVisible(pad)
+        for r in self.prof.values():
+            r.card.setVisible(shown(r.dev.card))
+        for head, cat in ((self.h_kb, "keyboard"), (self.h_pad, "gamepad")):
+            head.setVisible(any(shown(r.dev.card) for r in self.prof.values() if r.dev.category == cat))
         self.c_noise.setVisible(shown("headset"))
         choices = self.app.rate_choices() if hasattr(self.app, "rate_choices") else RATES
         cur = self.seg.currentItem()
@@ -16600,76 +16649,52 @@ class ScenesPage(QWidget):
         self._update_badges()
         self.changed.emit()
 
-    def _fill_kb_names(self) -> None:
-        """下拉框里显示键盘里的配置名；没读到时显示「配置 n」。不改变当前选择。"""
-        i = self.kb_prof.currentIndex()
-        self.kb_prof.blockSignals(True)
-        self.kb_prof.clear()
-        self.kb_prof.addItems([self._inherit] + [f"配置 {n + 1}" + (f" · {name}" if name else "")
-                                           for n, name in enumerate(self._kb_names)])
-        self.kb_prof.setCurrentIndex(max(0, i))
-        self.kb_prof.blockSignals(False)
-
-    def _fill_rk_names(self) -> None:
-        i = self.rk_prof.currentIndex()
-        self.rk_prof.blockSignals(True)
-        self.rk_prof.clear()
-        self.rk_prof.addItems([self._inherit] + [f"配置 {n + 1}" + (f" · {name}" if name else "")
-                                           for n, name in enumerate(self._rk_names)])
-        self.rk_prof.setCurrentIndex(max(0, i))
-        self.rk_prof.blockSignals(False)
-
-    def _fill_pad_names(self) -> None:
-        i = self.pad_prof.currentIndex()
-        self.pad_prof.blockSignals(True)
-        self.pad_prof.clear()
-        self.pad_prof.addItems([self._inherit] + [f"配置 {n + 1}" + (f" · {name}" if name else "")
-                                            for n, name in enumerate(self._pad_names)])
-        self.pad_prof.setCurrentIndex(max(0, min(i, len(self._pad_names))))
-        self.pad_prof.blockSignals(False)
+    def _fill_profile(self, r) -> None:
+        """下拉框里显示设备里的配置名；没读到时显示「配置 n」。不改变当前选择。"""
+        i = r.box.currentIndex()
+        r.box.blockSignals(True)
+        r.box.clear()
+        r.box.addItems([self._inherit] + [f"配置 {n}" + (f" · {name}" if name else "") for n, name in enumerate(r.names, 1)])
+        r.box.setCurrentIndex(max(0, min(i, len(r.names))))
+        r.box.blockSignals(False)
 
     def _on_pad_info(self, info: dict) -> None:
         if "error" in info:
             return
+        row = self.prof["pad_profile"]
         pads = [p for p in info.get("pads") or [] if p.get("brand_key") == "flydigi"]
         d = pads[0] if pads else None
         if d is None:
-            self._pad_dev = [("未连接", "warn", "场景里设置了也会自动跳过", True)]
+            row.state = [("未连接", "warn", "场景里设置了也会自动跳过", True)]
         elif d.get("fd_state") in FD_STATE_BADGE:
-            self._pad_dev = [FD_STATE_BADGE[d["fd_state"]]]
+            row.state = [FD_STATE_BADGE[d["fd_state"]]]
         elif d.get("online") is False:
-            self._pad_dev = [("手柄没开", "warn", "开机后自动补上", True)]
+            row.state = [("手柄没开", "warn", "开机后自动补上", True)]
         else:
-            self._pad_dev = [("已连接", "ok", "", True)]
+            row.state = [("已连接", "ok", "", True)]
             n, nm = pad_profile(d)
             if n:
-                self._pad_dev.append((f"现在 配置 {n}" + (f" {nm}" if nm else ""), "neutral"))
+                row.state.append((f"现在 配置 {n}" + (f" {nm}" if nm else ""), "neutral"))
         cfgs = (d or {}).get("fd", {}).get("configs") or []
         if cfgs:
-            names = [""] * (max(c.get("id", 0) for c in cfgs) + 1)
+            top = row.dev.count
+            names = [""] * min(top, max(c.get("id", 0) for c in cfgs) + 1)
             for c in cfgs:
-                if 0 <= c.get("id", -1) < 8:
+                if 0 <= c.get("id", -1) < len(names):
                     names[c["id"]] = c.get("title") or ""
-            names = names[:8]
-            sel = self.scene(self.sel).get("pad_profile") if hasattr(self, "sel") else None
+            sel = self.scene(self.sel).get(row.dev.key) if hasattr(self, "sel") else None
             if isinstance(sel, int) and sel > len(names):
                 names += [""] * (sel - len(names))
-            if names != self._pad_names:
-                self._pad_names = names
-                self._fill_pad_names()
-                self._restyle_icons()
-                self._update_badges()
+            self._set_profile_names(row, names)
         self._update_badges()
 
-    def _on_rakka_info(self, info: dict) -> None:
-        self._rk_dev = self._kb_state(info)
+    def _on_kb_info(self, card: str, info: dict) -> None:
+        row = next(r for r in self.prof.values() if r.dev.card == card)
+        row.state = self._kb_state(info)
         self._update_badges()
         names = info.get("names")
-        if names and list(names) != self._rk_names:
-            self._rk_names = (list(names) + [""] * 6)[:6]
-            self._fill_rk_names()
-            self._restyle_icons()
-            self._update_badges()
+        if names:
+            self._set_profile_names(row, (list(names) + [""] * row.dev.count)[:row.dev.count])
 
     @staticmethod
     def _kb_state(info: dict) -> list:
@@ -16686,7 +16711,7 @@ class ScenesPage(QWidget):
     def _set_inherit(self, text: str) -> None:
         """控件第一项的叫法：默认场景「不修改」；其他场景「跟随默认」（没单独设置就用默认场景的值）。"""
         self._inherit = text
-        for cb in (self.noise, self.ime, self.prec, self.kb_prof, self.rk_prof, self.pad_prof):
+        for cb in (self.noise, self.ime, self.prec, *(r.box for r in self.prof.values())):
             cb.setItemText(0, text)
         self.speed_sw.setOffText(text)
         self.dpi_sw.setOffText(text)
@@ -16765,9 +16790,8 @@ class ScenesPage(QWidget):
         self.b_dpi.set([self._origin("dpi", lambda v: f"{v} DPI"), ("只改当前档", "neutral", DPI_TIP)])
         self.b_speed.set([self._origin("mouse_speed", str), ("Windows 默认 10", "neutral")])
         self.b_prec.set([self._origin("enhance_pointer_precision", lambda v: "开" if v else "关")])
-        self.b_kb.set([self._origin("keyboard_profile", kb_name(self._kb_names))] + list(self._kb_dev))
-        self.b_rk.set([self._origin("rakka_profile", kb_name(self._rk_names))] + list(self._rk_dev))
-        self.b_pad.set([self._origin("pad_profile", kb_name(self._pad_names))] + list(self._pad_dev))
+        for r in self.prof.values():
+            r.badges.set([self._origin(r.dev.key, kb_name(r.names))] + list(r.state))
         self.b_noise.set([self._origin("noise_mode", lambda v: NOISE_NAMES.get(v, v))])
         self.b_ime.set([self._origin("ime_mode", lambda v: IME_NAMES.get(v, v))])
         self.micc.update_badges(self._origin, eff)
@@ -16786,16 +16810,6 @@ class ScenesPage(QWidget):
         else:
             so = None  # 默认场景没设置：下拉框已经写着「不修改」
         self.sonar_card.set_origin(so)
-
-    def _on_keyboard_info(self, info: dict) -> None:
-        self._kb_dev = self._kb_state(info)
-        self._update_badges()
-        names = info.get("names")
-        if names and list(names) != self._kb_names:
-            self._kb_names = list(names)
-            self._fill_kb_names()
-            self._restyle_icons()
-            self._update_badges()
 
     def _dpi_changed(self) -> None:
         on = self.dpi_sw.isChecked()
@@ -17288,6 +17302,12 @@ class SettingsPage(Page):
                                      "插线充电或电量回升 5% 以上后恢复成场景的设置；暂停 / 退出时照常恢复原来的设置。\n"
                                      "鼠标低电量提醒选「不提醒」时这项也不起作用。默认不降。",
                                      self.low_cap, gb))
+        self.drop_delay = self._choice_box(DROP_DELAY_CHOICES, ui.get("rate_drop_delay", 30), "rate_drop_delay")
+        gb.addSettingCard(badge_card([("少写鼠标", "neutral")], FIF.STOP_WATCH, "离开游戏后降轮询率",
+                                     "切到轮询率更低的场景时先等一会儿，这期间切回来就不用写。\n"
+                                     "Pulsar 的轮询率存在鼠标里，来回切窗口会反复写。\n"
+                                     "升上去照样马上生效；暂停、退出、低电量时不等。",
+                                     self.drop_delay, gb))
         self.columns.left_box.addWidget(gb)
 
         g2 = group("常规", self.columns.left, wrap=True)
@@ -17563,6 +17583,8 @@ class SettingsPage(Page):
                 self.toast_op.setEnabled(value != "不透明")
             return
         self.app.set_ui(key, value)
+        if key == "rate_drop_delay" and self.app.ctl.applier is not None:
+            self.app.ctl.applier.drop_delay = self.app.ctl.drop_delay()
         if key in ("low_cap", "low_mouse"):
             self.app.refresh_polling_cap()
 
@@ -18023,10 +18045,9 @@ class MainWindow(FluentWindow):
         self.img_bridge.logo.connect(self._on_logo)
         global LOGO_FETCHER
         LOGO_FETCHER = self._fetch_logo
-        self.ctl.keyboard_info.connect(lambda i: self._on_keyboard_seen("keyboard", "八宝 60 HE", i))
+        self.ctl.kb_info.connect(self._on_keyboard_seen)
         self.ctl.other_devices.connect(self._on_other_devices)
         self.ctl.gamepad_info.connect(self._on_gamepad_info)
-        self.ctl.rakka_info.connect(lambda i: self._on_keyboard_seen("rakka", "Rakka 60 Atlas", i))
         QTimer.singleShot(1500, self._read_devices)
         QTimer.singleShot(4000, lambda: APP_ICONS.locate_installed(
             {p for sc in self.raw.get("scene", []) for p in sc.get("processes", [])}))
@@ -18725,7 +18746,7 @@ class MainWindow(FluentWindow):
                              "pct": t["pct"] if t["pct"] is not None else 100, "charging": t["charging"],
                              "low": not t["charging"] and t["pct"] is not None and t["pct"] <= 20})
         confs = []
-        for kc in (self.devices.keyboard_card, self.devices.rakka_card):
+        for kc in self.devices.kb_cards.values():
             ki = kc.info or {}
             if ki and "error" not in ki:
                 cur = ki.get("current")
@@ -18931,8 +18952,7 @@ class MainWindow(FluentWindow):
         rows = [" · ".join(x for x in (s.get("name", ""), s.get("status", ""), f"{s.get('big', '')}{s.get('unit', '')}",
                                       s.get("sub", "")) if x and x != "—") for s in dev.specs()]
         infos: dict[str, object] = {f"鼠标 {k or '-'}": c.last for k, c in dev.mouse_cards.items()}
-        infos.update({"耳机": dev.headset_card.info, "八宝 60 HE": dev.keyboard_card.info,
-                      "Rakka 60 Atlas": dev.rakka_card.info})
+        infos.update({"耳机": dev.headset_card.info, **{c.dev.name: c.info for c in dev.kb_cards.values()}})
         for name, fn in (("Shure MV7+", lambda: dev.mic_card.state()), ("手柄", lambda: dev.gamepad_card.pad())):
             try:
                 infos[name] = fn()
@@ -19005,7 +19025,7 @@ class MainWindow(FluentWindow):
                 self.fit_to_content()
 
     # ---------- 官网产品图（首次自动下载） ----------
-    AUTO_IMAGE_NAMES = {"mouse": "鼠标", "headset": "耳机", "keyboard": "八宝 60 HE", "rakka": "Rakka 60 Atlas",
+    AUTO_IMAGE_NAMES = {"mouse": "鼠标", "headset": "耳机", **{k.card: k.name for k in caps.keyboards()},
                         "mic": "Shure MV7+", "other": "其他外设"}
 
     def _auto_image(self, target: str, variant: str = "", source: str = "") -> None:
@@ -19065,8 +19085,7 @@ class MainWindow(FluentWindow):
         if custom_device_image(stem) is None:  # 下载期间用户自己选了图就不覆盖
             save_device_image(stem, img)
             DeviceArt.reload_stem(stem)
-            card = {"headset": self.devices.headset_card, "keyboard": self.devices.keyboard_card,
-                    "rakka": self.devices.rakka_card, "mic": self.devices.mic_card}.get(kind)
+            card = {"headset": self.devices.headset_card, "mic": self.devices.mic_card, **self.devices.kb_cards}.get(kind)
             if kind == "mouse":
                 card = self.devices.mouse_cards.get(key or None)
             if card is not None:
@@ -19368,8 +19387,8 @@ class MainWindow(FluentWindow):
     def _read_devices(self) -> None:
         self.ctl.read_mouse()
         QTimer.singleShot(300, self.ctl.read_headset)
-        QTimer.singleShot(600, self.ctl.read_keyboard)
-        QTimer.singleShot(900, self.ctl.read_rakka)
+        for i, dev in enumerate(caps.keyboards()):
+            QTimer.singleShot(600 + 300 * i, lambda card=dev.card: self.ctl.read_kb(card))
         QTimer.singleShot(1200, self.ctl.scan_devices)
         QTimer.singleShot(1400, self.ctl.read_gamepads)
 
@@ -19397,7 +19416,8 @@ class MainWindow(FluentWindow):
             self.toast.popup("耳机电量低", f"{pct}%", " · ".join(bits), False,
                              max(5.0, self.ui["toast_seconds"]), self.ui["toast_position"])
 
-    def _on_keyboard_seen(self, stem: str, name: str, info: dict) -> None:
+    def _on_keyboard_seen(self, stem: str, info: dict) -> None:
+        name = next(k.name for k in caps.keyboards() if k.card == stem)
         ok = "error" not in info
         if ok:
             self.mark_seen(stem)
@@ -19506,6 +19526,12 @@ class MainWindow(FluentWindow):
             self._update_tray_tip("已暂停")
             self.scenes.set_active(None)
 
+    def _reread_profiles(self, results: list) -> None:
+        """切过板载配置的键盘 / 手柄：读一遍，刷新卡片。"""
+        for r in results:
+            if r["ok"] and caps.profile(r["key"]) is not None:
+                QTimer.singleShot(500, lambda key=r["key"]: self.ctl.reread_profile(key))
+
     # ---------- 切换提示 ----------
     def _on_switch(self, scene, exe: str, results: list) -> None:
         if scene.name == core.AUTO_GAME_NAME and exe:
@@ -19520,24 +19546,20 @@ class MainWindow(FluentWindow):
             QTimer.singleShot(1500, self.ctl.read_mouse)  # 接收器上换了鼠标时，卡片跟着更新
         if any(r["key"] in ("noise_mode", "sonar_configs") and r["ok"] for r in results):
             QTimer.singleShot(500, self.ctl.read_headset)  # 刷新卡片上的降噪模式 / Sonar 配置
-        if any(r["key"] == "keyboard_profile" and r["ok"] for r in results):
-            QTimer.singleShot(400, self.ctl.read_keyboard)  # 刷新键盘当前配置
-        if any(r["key"] == "rakka_profile" and r["ok"] for r in results):
-            QTimer.singleShot(500, self.ctl.read_rakka)
-        if any(r["key"] == "pad_profile" and r["ok"] for r in results):
-            QTimer.singleShot(500, self.ctl.read_gamepads)
+        self._reread_profiles(results)
         if any(r["key"] in core.MIC_KEYS and r["ok"] for r in results):
             QTimer.singleShot(600, self.ctl.scan_devices)  # 刷新 MV7+ 瓦片 / 详情
         if self.ctl.quiet_switch:  # 低电量封顶引起的重新应用：低电量提示已经说明了，不再弹「已切换」
             self.ctl.quiet_switch = False
             if all(r["ok"] for r in results):
                 return
-        if not results or not self.ui["toast"]:
+        note = self.ctl.applier.hold_note if self.ctl.applier is not None else ""
+        if (not results and not note) or not self.ui["toast"]:
             return
         failed = [r for r in results if not r["ok"]]
         # 指针速度 / 指针精确度优先级最低：提示卡上不显示（12-01 用户要求，和概览、切换记录一致）
         names = {"noise_mode": "耳机", "ime_mode": "输入法",
-                 "keyboard_profile": "八宝", "rakka_profile": "Rakka", "pad_profile": "手柄",
+                 **{d.key: d.short for d in caps.PROFILES},
                  "mic_monitor_mix": "麦克风监听",
                  "mic_auto_level": "麦克风自动电平", "mic_gain": "麦克风增益", "mic_denoiser": "麦克风降噪",
                  "mic_compressor": "压缩器", "mic_limiter": "限幅器", "mic_high_pass": "低切",
@@ -19552,14 +19574,8 @@ class MainWindow(FluentWindow):
                     v = NOISE_NAMES.get(v, v)
                 elif r["key"] == "ime_mode":
                     v = IME_NAMES.get(v, v)
-                if r["key"] == "keyboard_profile":
-                    kn = self.devices.keyboard_card.names()
-                    v = (kn[v - 1] if 1 <= v <= 4 and kn[v - 1] else f"配置 {v}")
-                elif r["key"] == "rakka_profile":
-                    kn = self.devices.rakka_card.names()
-                    v = (kn[v - 1] if 1 <= v <= 6 and kn[v - 1] else f"配置 {v}")
-                elif r["key"] == "pad_profile":
-                    v = (PAD_NAMES[v - 1] if 1 <= v <= len(PAD_NAMES) and PAD_NAMES[v - 1] else f"配置 {v}")
+                if caps.profile(r["key"]) is not None:
+                    v = profile_name(self.home._names(), r["key"], v) or f"配置 {v}"
                 elif r["key"] == "mic_monitor_mix":
                     v = f"{v}%"
                 elif r["key"] == "mic_gain":
@@ -19592,7 +19608,10 @@ class MainWindow(FluentWindow):
         elif dpi and dpi_new and dpi_old and dpi_old != dpi_new:  # 轮询率没变、DPI 变了：大字放 DPI（速度模糊换数）
             rate_txt, dpi = f"{dpi_old} → {dpi_new} DPI", None
         else:
-            rate_txt = f"{rate} Hz" if rate else scene.name
+            held = (self.ctl.held_rate() or rate) if note == "held" else None
+            rate_txt = f"{self.ctl.current_rate or rate} Hz" if held else f"{rate} Hz" if rate else scene.name
+            if held:
+                rows.insert(0, ("轮询率", f"{self.ctl.drop_delay():g} 秒后降到 {held} Hz"))
         if dpi and dpi_new:
             rows.append(("DPI", f"{dpi_new}" + ("（恢复原值）" if dpi["new"] == core.DPI_ORIGINAL else "")))
         if exe:
@@ -19611,12 +19630,7 @@ class MainWindow(FluentWindow):
         """之前没设上的项后来补上了（耳机后开机、GG 后启动、写入失败重试成功）：刷新读数，弹一张小提示。"""
         if any(r["key"] in ("noise_mode", "sonar_configs") and r["ok"] for r in results):
             QTimer.singleShot(500, self.ctl.read_headset)
-        if any(r["key"] == "keyboard_profile" and r["ok"] for r in results):
-            QTimer.singleShot(400, self.ctl.read_keyboard)
-        if any(r["key"] == "rakka_profile" and r["ok"] for r in results):
-            QTimer.singleShot(500, self.ctl.read_rakka)
-        if any(r["key"] == "pad_profile" and r["ok"] for r in results):
-            QTimer.singleShot(500, self.ctl.read_gamepads)
+        self._reread_profiles(results)
         if any(r["key"] in core.MIC_KEYS and r["ok"] for r in results):
             QTimer.singleShot(600, self.ctl.scan_devices)
         if not self.ui["toast"]:

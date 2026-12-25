@@ -151,7 +151,7 @@ class OverviewUiTest(unittest.TestCase):
 
     def test_history_relabel_profile_names(self):
         home = self.w.home
-        card = self.w.devices.keyboard_card
+        card = self.w.devices.kb_cards["keyboard"]
         card.on_info({"error": "没插"})
         home._history_names = None
         sc = self.ui.core.parse_config(self.w.raw).default

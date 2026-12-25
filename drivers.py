@@ -26,10 +26,11 @@ VENDORS = {
 CHIP_VENDORS = {  # 很多国产外设直接用芯片 / 方案厂的 VID：只能说出方案，品牌靠产品名关键词
     0x258A: "中颖 SinoWealth 方案", 0x1915: "Nordic 方案", 0x093A: "原相 PixArt 方案",
     0x04D9: "盛群 Holtek 方案", 0x0C45: "松翰 Sonix 方案", 0x3554: "Compx 方案",
+    0x373B: "ATK / VXE", 0x25A7: "Compx 方案", 0x260D: "达尔优 Dareu", 0x391D: "VGN", 0x33E4: "G-Wolves",
 }
 KEYWORDS = [  # (关键词（小写）, 显示名)；先长后短，避免 "atk" 误配
     ("attack shark", "Attack Shark"), ("darmoshark", "达摩鲨 Darmoshark"), ("mchose", "迈从 MCHOSE"),
-    ("lamzu", "Lamzu"), ("vxe", "VXE"), ("vgn", "VGN"), ("atk", "ATK"), ("ajazz", "黑爵 AJAZZ"),
+    ("lamzu", "Lamzu"), ("vxe", "VXE"), ("vgn", "VGN"), ("scyrox", "Scyrox"), ("g-wolves", "G-Wolves"), ("atk", "ATK"), ("ajazz", "黑爵 AJAZZ"),
     ("aula", "狼蛛 AULA"), ("dareu", "达尔优 Dareu"), ("rapoo", "雷柏 Rapoo"), ("madlions", "MADLIONS"),
     ("wlmouse", "WLMOUSE"), ("monsgeek", "MonsGeek"), ("akko", "Akko"), ("leobog", "LEOBOG"),
     ("zowie", "卓威 ZOWIE"), ("endgame", "Endgame Gear"), ("finalmouse", "Finalmouse"),
@@ -235,6 +236,26 @@ class RogOmniDriver(Driver):
         return rog_mouse.read_omni(group)
 
 
+class CompxDriver(Driver):
+    """Compx 方案的无线鼠标（VXE / ATK / VGN 等）。场景不写：档位编码各型号不一样，要先实测（见 compx_mouse 开头）。"""
+    id = "compx"
+    label = "Compx 方案"
+    category = "mouse"
+    TEST_RATES = (500, 2000, 1000, 125)  # 参与适配时先试的档：要带上 2000，编码不一样的就是 1000 以上的档
+
+    def match(self, group: dict) -> bool:
+        import compx_mouse
+        return compx_mouse.matches(group)
+
+    def read(self, group: dict) -> dict:
+        import compx_mouse
+        return compx_mouse.read_group(group)
+
+    def _write(self, group: dict, key: str, value) -> list[dict]:
+        import compx_mouse
+        return compx_mouse.write_polling_group(group, int(value))
+
+
 class ShureMv7Driver(Driver):
     id = "shure_mv7"
     label = "Shure MV7+"
@@ -266,6 +287,7 @@ DRIVERS: list[Driver] = [
     RazerDriver(),
     RogDriver(),
     RogOmniDriver(),
+    CompxDriver(),
     ShureMv7Driver(),
 ]
 
@@ -380,6 +402,8 @@ def _reading_bits(x: dict) -> list[str]:
         bits.append(f"{b['voltage_mv']} mV" + (" 充电中" if b.get("charging") else ""))
     if x.get("polling_rate"):
         bits.append(f"{x['polling_rate']} Hz")
+    if x.get("dpi"):
+        bits.append(f"{x['dpi']} DPI")
     if x.get("profile"):
         bits.append(f"配置 {x['profile']}")
     if x.get("firmware"):
@@ -392,6 +416,8 @@ def reading_text(details: dict | None) -> str:
     d = details or {}
     if "error" in d:
         return "读取失败：" + d["error"]
+    if d.get("asleep"):
+        return "休眠或没开机 · 动一下再看"
     if "present" in d:  # Shure MV7+
         import shure_mv7
         return shure_mv7.describe(d)

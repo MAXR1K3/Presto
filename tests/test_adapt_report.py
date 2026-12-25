@@ -70,7 +70,7 @@ class ReportTest(unittest.TestCase):
         d = rep["device"]
         self.assertEqual((d["vid"], d["pid"], d["version"]), (0x3554, 0xF58A, 0x0102))
         self.assertEqual(d["brand"], "VXE")
-        self.assertEqual(d["status"], "unsupported")
+        self.assertEqual(d["status"], "readonly")
         self.assertEqual([i["interface"] for i in rep["interfaces"]], [0, 2, 3])  # 按接口号排
         t = ar.text(rep)
         self.assertIn("厂商号    3554    型号号 F58A    版本号 1.02", t)

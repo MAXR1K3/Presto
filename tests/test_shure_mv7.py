@@ -373,7 +373,7 @@ class MicSettingsSceneTest(unittest.TestCase):
         ap = core.Applier(cfg, dry_run=True)
         ap.baseline["mic_auto_level"] = ap.current["mic_auto_level"] = True
         keys = [r["key"] for r in ap.apply(cfg.scenes[0], "obs64.exe")]
-        self.assertEqual(keys[0], "mic_auto_level", "先切到手动，压缩器 / 限幅器才会生效")
+        self.assertEqual([k for k in keys if k.startswith("mic_")][0], "mic_auto_level", "先切到手动，压缩器 / 限幅器才会生效")
         self.assertIn("mic_compressor", keys)
         self.assertIn("mic_limiter", keys)
 

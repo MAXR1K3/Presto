@@ -54,6 +54,25 @@ class ApplierTest(unittest.TestCase):
         self.assertTrue(all(r["ok"] for r in res))
         self.assertEqual(self.ap.unapplied, {})
 
+    def test_mouse_is_written_first(self):
+        self.ap.apply(self.cfg.scenes[0], "cs2.exe")
+        self.assertEqual(self.set.calls[0], "polling_rate", "键盘切配置要等 0.15 秒读回，别让轮询率跟着等")
+
+    def test_unplugged_device_is_not_logged_on_every_switch(self):
+        """Rakka 一直没插，13 天日志里同样的「跳过」写了 1900 多次。"""
+        self.ap.apply(self.cfg.scenes[0], "cs2.exe")
+        with self.assertLogs("scene", "INFO") as cm:
+            core.log.info("x")
+            for _ in range(3):
+                self.ap.apply(self.cfg.default)
+                self.ap.apply(self.cfg.scenes[0], "cs2.exe")
+        self.assertFalse([x for x in cm.output if "noise_mode" in x])
+        self.set.down = False
+        with self.assertLogs("scene", "INFO") as cm:
+            self.ap.apply(self.cfg.default)
+            self.ap.apply(self.cfg.scenes[0], "cs2.exe")
+        self.assertTrue([x for x in cm.output if "noise_mode" in x], "设上了要写进日志")
+
     def test_retry_log_quiet(self):
         """补应用每 20 秒一次：同样的「跳过」只记一次，补上了才写日志。"""
         self.ap.apply(self.cfg.scenes[0], "cs2.exe")

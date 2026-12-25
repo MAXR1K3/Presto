@@ -5,9 +5,12 @@
   1. 测试驱动文件（未支持的设备）：开发者看了体检报告和抓包后写的 JSON，**必须有开发者签名**（Ed25519，
      公钥在 TRUSTED_KEYS），不认识的、改过的文件一律不跑——防止别人发来一个会发危险命令的「测试驱动」。
      文件里每一项写明读命令、写命令模板和测试值；Presto 只发文件里写的命令。
-  2. 内置驱动（只读的罗技 / 雷蛇 / 华硕 ROG）：验证轮询率写入（照公开资料写的、没有真机验证的那条命令）。
+  2. 内置驱动（只读的罗技 / 雷蛇 / 华硕 ROG / Compx 方案）：验证轮询率写入（照公开资料写的、没有真机验证的那条命令）。
 
-每一项的流程一样：读原来的值 → 改成测试值 → 读回核对 → 改回原来的 → 读回确认。测完整台设备回到原样；
+每一项的流程一样：读原来的值 → 改成测试值 → 读回核对 → 改回原来的 → 读回确认。
+鼠标的轮询率在读回之后还要**实测**（rate_meter）：读回一致只说明鼠标把值存下了，档位编码猜错时读回照样一致、
+实际跑的是另一档。实测对不上不算通过；用户没晃鼠标算「没实测」，也不算通过。
+测完整台设备回到原样；
 全程拿着 hidio.DEVICE_LOCK，不和监控线程抢设备。结果写进报告发给开发者。
 
 测试驱动文件格式（version 1，字节都写成十六进制，不含开头的报告 ID，Presto 自动加上并补齐长度）：
@@ -35,6 +38,7 @@ import re
 import time
 
 import hidio
+import rate_meter
 
 FORMAT = "presto-test-driver"
 VERSION = 1
@@ -53,7 +57,7 @@ TRUSTED_KEYS = {
 }
 
 # 能用内置驱动验证的只读设备：驱动 id → 验证的项
-BUILTIN = {"logitech_hidpp": "罗技 HID++", "razer": "雷蛇", "rog": "华硕 ROG"}
+BUILTIN = {"logitech_hidpp": "罗技 HID++", "razer": "雷蛇", "rog": "华硕 ROG", "compx": "Compx 方案"}
 BUILTIN_RATES = (1000, 500, 125, 250, 2000)  # 选测试值的先后
 
 
@@ -467,8 +471,13 @@ def _pick_tests(values: list[int], original, limit: int) -> list[int]:
     return out[:limit]
 
 
-def _run_item(name: str, key: str, read, write, values: list[int], settle: float, progress=None) -> dict:
-    """一项的完整流程。read() → 值，write(v) → None，出错抛异常。"""
+def _measured_wrong(t: dict) -> bool:
+    return bool(t.get("measured")) and rate_meter.judge(t["value"], t["measured"]) != "ok"
+
+
+def _run_item(name: str, key: str, read, write, values: list[int], settle: float, progress=None, measure=None) -> dict:
+    """一项的完整流程。read() → 值，write(v) → None，出错抛异常。
+    measure(v) → 实测频率 / None（没测成）：只给鼠标的轮询率用，读回一致以后才测。"""
     res = {"key": key, "name": name, "original": None, "tests": [], "restored": None, "verdict": "error"}
     try:
         orig = res["original"] = read()
@@ -487,7 +496,15 @@ def _run_item(name: str, key: str, read, write, values: list[int], settle: float
             write(v)
             time.sleep(settle)
             got = read()
-            res["tests"].append({"value": v, "got": got, "ok": got == v})
+            t = {"value": v, "got": got, "ok": got == v}
+            res["tests"].append(t)
+            if measure is not None and t["ok"]:
+                if progress:
+                    progress(f"{name}：快速画圈晃动鼠标 · 正在实测 {v} Hz")
+                hz = measure(v)
+                t["measured"] = round(hz) if hz else None
+                if t["measured"] is None:
+                    break  # 没晃 / 晃的不是这只：后面几档也测不成，别让用户干等
     except Exception as e:  # noqa: BLE001
         res["error"] = f"测试时出错：{e}"
     # 不管上面成没成，都改回原来的
@@ -505,11 +522,17 @@ def _run_item(name: str, key: str, read, write, values: list[int], settle: float
             res["restore_error"] = str(e)
     if "error" not in res:
         res["verdict"] = "pass" if all(t["ok"] for t in res["tests"]) else "mismatch"
+        wrong = [t for t in res["tests"] if _measured_wrong(t)]
+        if wrong:
+            res["verdict"] = "unreal"
+            res["error"] = "；".join(f"设成 {t['value']} Hz、读回一致，实测约 {t['measured']} Hz" for t in wrong)
+        elif res["verdict"] == "pass" and measure is not None and any(t.get("measured") is None for t in res["tests"]):
+            res["verdict"] = "unmeasured"
     return res
 
 
-def run_file(drv: dict, group: dict, link=None, progress=None) -> dict:
-    """按测试驱动文件测一遍。link 为空时打开真实设备（会写设备）。"""
+def run_file(drv: dict, group: dict, link=None, progress=None, measure=None) -> dict:
+    """按测试驱动文件测一遍。link 为空时打开真实设备（会写设备）。measure 见 _run_item，只用在 polling_rate 上。"""
     if not matches_device(drv, group):
         raise TestError("测试驱动不是给这台设备的（厂商号 / 型号号对不上）")
     if link is None:
@@ -527,7 +550,8 @@ def run_file(drv: dict, group: dict, link=None, progress=None) -> dict:
             def write(v, it=it):
                 ln.exchange(encode_write(it, v), None)
             start = len(ln.log)
-            r = _run_item(it["name"], it["key"], read, write, it["values"], settle, progress)
+            r = _run_item(it["name"], it["key"], read, write, it["values"], settle, progress,
+                          measure if it["key"] == "polling_rate" else None)
             r["log"] = [f"{d} {x}" for d, x in ln.log[start:start + 40]]
             items.append(r)
     return _result("file", drv.get("name") or "测试驱动", items, signer=drv.get("signer"))
@@ -548,7 +572,7 @@ def _polling_of(d: dict) -> tuple[int | None, list[int]]:
     return d.get("polling_rate"), d.get("rates") or []
 
 
-def run_builtin(group: dict, drv=None, progress=None, settle: float = 0.3) -> dict:
+def run_builtin(group: dict, drv=None, progress=None, settle: float = 0.3, measure=None) -> dict:
     """用内置驱动验证轮询率写入（绕过「实验性写入」开关：验证就是为了这个）。"""
     drv = drv or builtin_driver(group)
     if drv is None:
@@ -576,8 +600,8 @@ def run_builtin(group: dict, drv=None, progress=None, settle: float = 0.3) -> di
             return _result("builtin", BUILTIN.get(group.get("driver"), drv.label),
                            [{"key": "polling_rate", "name": "轮询率", "original": None, "tests": [],
                              "restored": None, "verdict": "error", "error": f"读原来的值失败：{e}"}])
-        cands = [v for v in BUILTIN_RATES if not rates or v in rates]
-        r = _run_item("轮询率", "polling_rate", read, write, cands, settle, progress)
+        cands = [v for v in getattr(drv, "TEST_RATES", BUILTIN_RATES) if not rates or v in rates]
+        r = _run_item("轮询率", "polling_rate", read, write, cands, settle, progress, measure)
         r["original"] = orig
     return _result("builtin", BUILTIN.get(group.get("driver"), drv.label), [r])
 
@@ -585,11 +609,12 @@ def run_builtin(group: dict, drv=None, progress=None, settle: float = 0.3) -> di
 def _result(kind: str, name: str, items: list[dict], signer: str | None = None) -> dict:
     return {"kind": kind, "driver": name, "signer": signer, "created": time.strftime("%Y-%m-%d %H:%M"),
             "items": items, "pass": sum(i["verdict"] == "pass" for i in items),
-            "fail": sum(i["verdict"] in ("mismatch", "error") for i in items),
+            "fail": sum(i["verdict"] in ("mismatch", "unreal", "error") for i in items),
+            "unmeasured": sum(i["verdict"] == "unmeasured" for i in items),
             "restored": all(i["restored"] is not False for i in items)}
 
 
-VERDICT_NAMES = {"pass": "通过", "mismatch": "读回对不上", "error": "出错", "skipped": "没测"}
+VERDICT_NAMES = {"pass": "通过", "mismatch": "读回对不上", "unreal": "实测对不上", "unmeasured": "没实测", "error": "出错", "skipped": "没测"}
 
 
 def text(results: list[dict]) -> list[str]:
@@ -600,9 +625,12 @@ def text(results: list[dict]) -> list[str]:
         L.append(f"  {head}：{res['driver']} · {res['created']}"
                  + (f" · 签名 {res['signer']}" if res.get("signer") else ""))
         L.append(f"  通过 {res['pass']} 项，失败 {res['fail']} 项，"
+                 + (f"没实测 {res['unmeasured']} 项，" if res.get("unmeasured") else "")
                  + ("设备已改回原样" if res["restored"] else "有项没能改回原样"))
         for it in res["items"]:
-            tests = "  ".join(f"{t['value']}→{t['got']}{'' if t['ok'] else '✗'}" for t in it["tests"])
+            tests = "  ".join(f"{t['value']}→{t['got']}{'' if t['ok'] else '✗'}"
+                              + (f"（实测 {t['measured']}{'✗' if _measured_wrong(t) else ''}）" if t.get("measured") else "")
+                              for t in it["tests"])
             L.append(f"    {it['name']:<8} {VERDICT_NAMES.get(it['verdict'], it['verdict'])}"
                      f"  原来 {it['original'] if it['original'] is not None else '—'}"
                      + (f"  {tests}" if tests else "")

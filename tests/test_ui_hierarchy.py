@@ -156,20 +156,20 @@ class HierarchyTest(unittest.TestCase):
 
     def test_inherit_wording(self):
         sp = self.show_scene(0)
-        self.assertEqual(sp.kb_prof.itemText(0), "不修改")
+        self.assertEqual(sp.prof["keyboard_profile"].box.itemText(0), "不修改")
         self.assertEqual(sp.prec.itemText(0), "不修改")
-        self.assertEqual(sp.kb_prof.currentIndex(), 0)
-        self.assertNotIn("不修改", self.badges(sp.b_kb), "默认场景没设置：控件已经写着「不修改」，徽章不重复")
+        self.assertEqual(sp.prof["keyboard_profile"].box.currentIndex(), 0)
+        self.assertNotIn("不修改", self.badges(sp.prof["keyboard_profile"].badges), "默认场景没设置：控件已经写着「不修改」，徽章不重复")
         sp = self.show_scene(2)
-        self.assertEqual(sp.kb_prof.itemText(0), "跟随默认", "其他场景：没设置就用默认场景的值")
+        self.assertEqual(sp.prof["keyboard_profile"].box.itemText(0), "跟随默认", "其他场景：没设置就用默认场景的值")
         self.assertEqual(sp.noise.itemText(0), "跟随默认")
         self.assertEqual(sp.micc.combos["mic_denoiser"][0].itemText(0), "跟随全局")
-        self.assertIn("不修改", self.badges(sp.b_kb), "默认也没设置：实际效果是不修改")
+        self.assertIn("不修改", self.badges(sp.prof["keyboard_profile"].badges), "默认也没设置：实际效果是不修改")
         self.assertNotIn("本场景", self.badges(sp.b_rate), "本场景设置的不再标「本场景」（12-02 用户要求）")
         sp.raw["default"]["keyboard_profile"] = 2
         try:
             sp.load(2)
-            self.assertIn("默认 · 配置 2", " ".join(self.badges(sp.b_kb)))
+            self.assertIn("默认 · 配置 2", " ".join(self.badges(sp.prof["keyboard_profile"].badges)))
         finally:
             sp.raw["default"].pop("keyboard_profile")
             sp.load(2)

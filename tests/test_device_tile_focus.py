@@ -29,7 +29,7 @@ class TileFocusTest(unittest.TestCase):
         cls.w = cls.ui.MainWindow(demo=True)
         cls.w.present()
         cls.w.activateWindow()
-        for read in (cls.w.ctl.scan_devices, cls.w.ctl.read_mouse, cls.w.ctl.read_headset, cls.w.ctl.read_keyboard):
+        for read in (cls.w.ctl.scan_devices, cls.w.ctl.read_mouse, cls.w.ctl.read_headset, lambda: cls.w.ctl.read_kb("keyboard")):
             read()
         QTest.qWait(1500)
 

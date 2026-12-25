@@ -33,7 +33,7 @@ class CaptureBaseline(unittest.TestCase):
         ap = core.Applier(cfg(), dry_run=True)
         ap.dry_run = False
         calls = []
-        with patch.object(ap, "_read_keyboard_profile", lambda: calls.append(1)):
+        with patch.object(ap, "_read_profile", lambda _p: calls.append(1)):
             ap.capture_baseline(cfg(keyboard_profile=2))
             ap.capture_baseline(cfg(keyboard_profile=3))
         self.assertEqual(len(calls), 1)               # 键盘没插：不在每次自动保存时反复读

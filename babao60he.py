@@ -235,6 +235,12 @@ def read_profiles() -> dict:
         return {"current": cur, "names": names, "polling_rate": rate}
 
 
+def current_profile() -> int:
+    """当前配置（0 起），只发一条读命令。"""
+    with Babao60HE() as kb:
+        return kb.current_profile()
+
+
 def set_profile(n: int) -> bool:
     with Babao60HE() as kb:
         return kb.set_profile(n)

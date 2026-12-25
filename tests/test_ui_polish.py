@@ -109,7 +109,7 @@ class PolishTest(unittest.TestCase):
         self.assertEqual(kinds, [("八宝 · 配置 2", "neutral"), ("1 项失败", "bad")])
 
     def test_keyboard_current_profile_is_badge(self):
-        kc = self.w.devices.keyboard_card
+        kc = self.w.devices.kb_cards["keyboard"]
         # 先打开键盘详情：徽章按实际宽度排，没显示过的页面宽度不定
         self.w.switchTo(self.w.devices)
         self.w.devices.open_detail("keyboard")
@@ -123,8 +123,8 @@ class PolishTest(unittest.TestCase):
     def test_web_driver_buttons_open_official_sites(self):
         d = self.w.devices
         mouse = next(iter(d.mouse_cards.values()))
-        cases = [(mouse, "bbb.pulsar.gg"), (d.keyboard_card, "drives-hid.wuquestudio.cn"),
-                 (d.rakka_card, "kb.rakka.dev")]
+        cases = [(mouse, "bbb.pulsar.gg"), (d.kb_cards["keyboard"], "drives-hid.wuquestudio.cn"),
+                 (d.kb_cards["rakka"], "kb.rakka.dev")]
         for card, host in cases:
             self.assertEqual(card.driver_btn.text(), "官方网页驱动")
             with patch.object(self.ui.QDesktopServices, "openUrl") as op:

@@ -151,23 +151,23 @@ class GamepadUiTest(unittest.TestCase):
         self.pad_info([busy])
         card = self.w.devices.gamepad_card
         self.assertIn("飞智空间站开着", [b.text for b in card.hero_badges.badges[:card.hero_badges._n]])
-        self.assertIn("飞智空间站开着", [b[0] for b in self.w.scenes._pad_dev])
+        self.assertIn("飞智空间站开着", [b[0] for b in self.w.scenes.prof["pad_profile"].state])
         self.pad_info([dict(self.w.ctl.DEMO_PADS[0])])
 
     def test_scene_page_and_tray(self):
         self.pad_info([dict(self.w.ctl.DEMO_PADS[0])])
         sp = self.w.scenes
-        self.assertFalse(sp.c_pad.isHidden())  # 演示模式全显示
-        self.assertEqual([sp.pad_prof.itemText(i) for i in range(sp.pad_prof.count())][1:],
+        self.assertFalse(sp.prof["pad_profile"].card.isHidden())  # 演示模式全显示
+        self.assertEqual([sp.prof["pad_profile"].box.itemText(i) for i in range(sp.prof["pad_profile"].box.count())][1:],
                          ["配置 1 · 默认", "配置 2 · FPS", "配置 3 · 赛车", "配置 4 · 动作"])
         self.assertTrue(self.w.tray_pad_line().startswith("手柄  80%"))
         self.assertIn("配置 2", self.w.tray_pad_line())
         rows = self.w.dock_state()["rows"]
         self.assertIn("手柄", [r["name"] for r in rows])
         self.assertNotIn("手柄", [i[0] for i in self.w.home.now_items()], "下面有手柄卡片：没手动改过就不重复")
-        self.assertIn("pad", [c["key"] for c in sp.wall_specs()])
-        self.assertIn("手柄 · 配置 3 赛车", self.ui.describe_settings({"pad_profile": 3}, [], []))
-        self.assertIn("手柄 赛车", self.ui.scene_tags({"pad_profile": 3}, [], []))
+        self.assertIn("pad_profile", [c["field"] for c in sp.wall_specs()])
+        self.assertIn("手柄 · 配置 3 赛车", self.ui.describe_settings({"pad_profile": 3}, {}))
+        self.assertIn("手柄 赛车", self.ui.scene_tags({"pad_profile": 3}, {}))
 
     def test_battery_page_entry(self):
         self.pad_info([dict(self.w.ctl.DEMO_PADS[0])])

@@ -63,8 +63,8 @@ class DeviceSeenTest(unittest.TestCase):
             self.assertNotIn(k, keys)
         self.assertTrue(any(k.startswith("mouse:") for k in keys))
         sp = self.w.scenes
-        self.assertTrue(sp.c_kb.isHidden())
-        self.assertTrue(sp.c_rk.isHidden())
+        self.assertTrue(sp.prof["keyboard_profile"].card.isHidden())
+        self.assertTrue(sp.prof["rakka_profile"].card.isHidden())
         self.assertTrue(sp.h_kb.isHidden())
         self.assertTrue(sp.c_noise.isHidden())
         self.assertFalse(sp.sonar_card.isHidden())  # Sonar 是软件，不按设备藏
@@ -76,9 +76,9 @@ class DeviceSeenTest(unittest.TestCase):
         self.w.mark_seen("rakka")
         self.assertIn("rakka", self.keys())
         self.assertNotIn("keyboard", self.keys())
-        self.assertFalse(self.w.scenes.c_rk.isHidden())
+        self.assertFalse(self.w.scenes.prof["rakka_profile"].card.isHidden())
         self.assertFalse(self.w.scenes.h_kb.isHidden())
-        self.assertTrue(self.w.scenes.c_kb.isHidden())
+        self.assertTrue(self.w.scenes.prof["keyboard_profile"].card.isHidden())
         self.assertIn("rakka", self.w.ui["seen_devices"])
 
     def test_scene_setting_keeps_card_visible(self):
